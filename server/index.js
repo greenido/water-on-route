@@ -55,6 +55,9 @@ const {
 // the admin "Download all" button returning 500.
 const { ZipArchive } = require('archiver');
 const crypto = require('crypto');
+const zlib = require('zlib');
+const { promisify } = require('util');
+const compression = require('compression');
 const {
   safeEqual,
   validateRoutePayload,
@@ -146,6 +149,11 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
   strictTransportSecurity: IS_PRODUCTION
 }));
+// Gzip or Brotli for everything the server sends, unless it is already encoded:
+// Overpass answers are stored gzipped and go out as they are (see
+// sendOverpassBody), and the middleware leaves a response with a
+// Content-Encoding alone.
+app.use(compression());
 app.use(express.urlencoded({ extended: false, limit: '128kb' }));
 // Bodies are parsed per route, after the rate limit and origin check, so a
 // request that is going to be refused is never read. Only a route upload needs
@@ -819,6 +827,26 @@ const overpassGate = new OverpassGate({
   maxQueue: positiveInteger(process.env.OVERPASS_MAX_QUEUE, 100, 0, 10000)
 });
 
+const gzip = promisify(zlib.gzip);
+const gunzip = promisify(zlib.gunzip);
+
+/**
+ * Send an Overpass answer from the caches, which hold every body gzipped.
+ *
+ * OSM JSON shrinks to a fifth or less, so the caches hold several times as many
+ * squares in the same bytes, a rider on a phone downloads a fraction of it, and
+ * nothing is compressed again per request. Every browser accepts gzip; for a
+ * client that does not, the body is unpacked here.
+ */
+async function sendOverpassBody(req, res, body) {
+  res.setHeader('Vary', 'Accept-Encoding');
+  if (req.acceptsEncodings('gzip')) {
+    res.setHeader('Content-Encoding', 'gzip');
+    return res.send(body);
+  }
+  return res.send(await gunzip(body));
+}
+
 /**
  * When Overpass cannot answer, an older answer for the same square beats an
  * error: fountains do not move in a week, and an error leaves a hole in the
@@ -828,7 +856,7 @@ const overpassGate = new OverpassGate({
  *
  * @returns {Promise<boolean>} whether a stale answer was sent
  */
-async function sendStaleOverpass(res, kind, key, reason) {
+async function sendStaleOverpass(req, res, kind, key, reason) {
   if (!isPersistedKind(kind)) return false;
   const stale = await overpassDiskCache.getStale(key);
   if (!stale) return false;
@@ -840,7 +868,7 @@ async function sendStaleOverpass(res, kind, key, reason) {
   res.setHeader('Content-Type', stale.contentType);
   res.setHeader('X-Cache', 'STALE');
   res.setHeader('Age', String(Math.round(stale.ageMs / 1000)));
-  res.send(stale.body);
+  await sendOverpassBody(req, res, stale.body);
   return true;
 }
 
@@ -866,14 +894,14 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
   if (cached) {
     res.setHeader('Content-Type', cached.contentType);
     res.setHeader('X-Cache', 'HIT');
-    return res.send(cached.body);
+    return sendOverpassBody(req, res, cached.body);
   }
   const stored = isPersistedKind(kind) ? await overpassDiskCache.get(key) : null;
   if (stored) {
     overpassCache.set(key, stored.body, stored.contentType);
     res.setHeader('Content-Type', stored.contentType);
     res.setHeader('X-Cache', 'DISK');
-    return res.send(stored.body);
+    return sendOverpassBody(req, res, stored.body);
   }
 
   try {
@@ -892,17 +920,18 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
       });
       // Only successful bodies are worth keeping; an error page cached for six
       // hours would be far worse than re-asking.
-      if (answer.ok) {
-        const ct = answer.contentType || 'text/xml; charset=utf-8';
-        overpassCache.set(key, answer.body, ct);
-        if (isPersistedKind(kind)) overpassDiskCache.set(key, answer.body, ct);
-      }
-      return answer;
+      if (!answer.ok) return answer;
+      const ct = answer.contentType || 'application/json; charset=utf-8';
+      const body = await gzip(answer.body);
+      overpassCache.set(key, body, ct);
+      if (isPersistedKind(kind)) overpassDiskCache.set(key, body, ct);
+      return { ...answer, body, gzipped: true };
     });
-    if (isUpstreamFailure(upstream.status) && await sendStaleOverpass(res, kind, key, `upstream ${upstream.status}`)) return;
+    if (isUpstreamFailure(upstream.status) && await sendStaleOverpass(req, res, kind, key, `upstream ${upstream.status}`)) return;
     res.status(upstream.status);
-    res.setHeader('Content-Type', upstream.contentType || 'text/xml; charset=utf-8');
+    res.setHeader('Content-Type', upstream.contentType || 'application/json; charset=utf-8');
     res.setHeader('X-Cache', 'MISS');
+    if (upstream.gzipped) return sendOverpassBody(req, res, upstream.body);
     return res.send(upstream.body);
   } catch (err) {
     // A 413 tells the client to ask for a smaller box; a 502 would not. A busy
@@ -911,7 +940,7 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
       : err.code === GATE_BUSY ? 503
       : err.name === 'AbortError' ? 504
       : 502;
-    if (status !== 413 && await sendStaleOverpass(res, kind, key, err.code || err.name || err.message)) return;
+    if (status !== 413 && await sendStaleOverpass(req, res, kind, key, err.code || err.name || err.message)) return;
     if (err.code === GATE_BUSY) console.warn('[POST /api/overpass]', err.message, overpassGate.stats());
     else console.error('[POST /api/overpass] error', err);
     return res.status(status).send('Proxy error');

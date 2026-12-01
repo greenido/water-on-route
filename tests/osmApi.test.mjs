@@ -14,6 +14,8 @@ import {
   rankCoffeePoints,
   sortPointsByDistance,
   fetchOverpassPointsAdaptive,
+  parseOverpassJson,
+  parseOverpassWater,
   createLimiter,
   isRefillTags,
   refillConfidence,
@@ -153,7 +155,7 @@ test('the client sends only a bbox and a kind, never query text', async () => {
     sent.push({ url, contentType: options.headers['Content-Type'], body: JSON.parse(options.body) });
     return reply(200, 'ok');
   };
-  await fetchOverpassPointsAdaptive(BBOX, null, { fetchImpl, kind: 'coffee', parseXml: () => [] });
+  await fetchOverpassPointsAdaptive(BBOX, null, { fetchImpl, kind: 'coffee', parse: () => [] });
 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].url, '/api/overpass');
@@ -177,7 +179,7 @@ test('adaptive fetch splits the bbox on 413 and merges the quads', async () => {
     fetchImpl,
     initialBackoffMs: 0,
     minSpan: 0.01,
-    parseXml: (xml) => [{ _type: 'node', id: xml }]
+    parse: (xml) => [{ _type: 'node', id: xml }]
   });
 
   assert.equal(requested.length, 5, 'one failed parent plus four quads');
@@ -196,7 +198,7 @@ test('a 400 from the span cap is treated as splittable', async () => {
     fetchImpl,
     initialBackoffMs: 0,
     minSpan: 0.01,
-    parseXml: () => [{ _type: 'node', id: calls }]
+    parse: () => [{ _type: 'node', id: calls }]
   });
   assert.equal(calls, 5);
   assert.ok(points.length > 0);
@@ -210,7 +212,7 @@ test('adaptive fetch stops splitting once the bbox reaches minSpan', async () =>
     fetchOverpassPointsAdaptive(
       { minlat: 37, minlon: -122, maxlat: 37.005, maxlon: -122 + 0.005 },
       null,
-      { fetchImpl, initialBackoffMs: 0, minSpan: 0.01, parseXml: () => [] }
+      { fetchImpl, initialBackoffMs: 0, minSpan: 0.01, parse: () => [] }
     ),
     /Overpass error: 413/
   );
@@ -224,7 +226,7 @@ test('a busy answer is never split, because a smaller box would not help', async
     let calls = 0;
     const fetchImpl = async () => { calls++; return reply(status, 'busy'); };
     await assert.rejects(
-      fetchOverpassPointsAdaptive(BBOX, null, { fetchImpl, initialBackoffMs: 0, minSpan: 0.01, parseXml: () => [] }),
+      fetchOverpassPointsAdaptive(BBOX, null, { fetchImpl, initialBackoffMs: 0, minSpan: 0.01, parse: () => [] }),
       new RegExp(`Overpass error: ${status}`)
     );
     assert.equal(calls, 1, `status ${status}`);
@@ -236,7 +238,7 @@ test('adaptive fetch does not retry errors that splitting cannot fix', async () 
   const fetchImpl = async () => { calls++; return reply(500, 'boom'); };
 
   await assert.rejects(
-    fetchOverpassPointsAdaptive(BBOX, null, { fetchImpl, initialBackoffMs: 0, parseXml: () => [] }),
+    fetchOverpassPointsAdaptive(BBOX, null, { fetchImpl, initialBackoffMs: 0, parse: () => [] }),
     /Overpass error: 500/
   );
   assert.equal(calls, 1);
@@ -252,7 +254,7 @@ test('adaptive fetch dedupes points repeated across quads', async () => {
     fetchImpl,
     initialBackoffMs: 0,
     minSpan: 0.01,
-    parseXml: () => [{ _type: 'node', id: 42 }] // every quad returns the same node
+    parse: () => [{ _type: 'node', id: 42 }] // every quad returns the same node
   });
   assert.equal(points.length, 1);
 });
@@ -261,7 +263,7 @@ test('adaptive fetch reports progress per completed tile', async () => {
   const progress = [];
   await fetchOverpassPointsAdaptive(BBOX, (done) => progress.push(done), {
     fetchImpl: async () => reply(200, 'ok'),
-    parseXml: () => []
+    parse: () => []
   });
   assert.deepEqual(progress, [1]);
 });
@@ -323,7 +325,7 @@ test('quads are fetched concurrently but stay under the cap', async () => {
     initialBackoffMs: 0,
     minSpan: 0.01,
     concurrency: 2,
-    parseXml: () => []
+    parse: () => []
   });
 
   assert.equal(calls, 5, 'one parent plus four quads');
@@ -345,7 +347,7 @@ test('deep recursive splitting does not deadlock under a small cap', async () =>
   const points = await fetchOverpassPointsAdaptive(
     { minlat: 37, minlon: -122.8, maxlat: 37.8, maxlon: -122 },
     null,
-    { fetchImpl, initialBackoffMs: 0, minSpan: 0.01, concurrency: 1, parseXml: () => [{ _type: 'node', id: calls }] }
+    { fetchImpl, initialBackoffMs: 0, minSpan: 0.01, concurrency: 1, parse: () => [{ _type: 'node', id: calls }] }
   );
 
   assert.ok(calls > 20, `expected deep splitting, got ${calls} calls`);
@@ -432,40 +434,44 @@ test('rankRefillPoints breaks ties by distance and does not mutate', () => {
   assert.equal(points[0].id, 'far');
 });
 
-/**
- * Minimal stand-in for the browser DOM, so the exported fetch helpers can be
- * exercised as the app calls them rather than through their internals. Models
- * only what parseOsmXmlGeneric touches: elements with attributes and <tag>
- * children.
- */
-function withStubbedDom(nodes, run) {
-  const element = ({ id, lat, lon, tags }) => ({
-    getAttribute: (name) => ({ id, lat, lon })[name],
-    getElementsByTagName: (name) => name === 'tag'
-      ? Object.entries(tags || {}).map(([k, v]) => ({ getAttribute: (a) => (a === 'k' ? k : v) }))
-      : []
+test('parseOverpassJson reads nodes by position and ways and relations by center', () => {
+  const text = JSON.stringify({
+    version: 0.6,
+    elements: [
+      { type: 'node', id: 1, lat: 37.1, lon: -122.1, tags: { amenity: 'drinking_water' } },
+      { type: 'node', id: 2, tags: { amenity: 'drinking_water' } },
+      { type: 'way', id: 3, center: { lat: 37.3, lon: -122.3 }, tags: { amenity: 'fountain', drinking_water: 'yes' } },
+      { type: 'relation', id: 4, tags: { landuse: 'cemetery' } },
+      { type: 'area', id: 5, tags: {} },
+      { type: 'node', id: 6, lat: 37.6, lon: -122.6 }
+    ]
   });
-  const previous = globalThis.DOMParser;
-  globalThis.DOMParser = class {
-    parseFromString() {
-      return { getElementsByTagName: (name) => (name === 'node' ? nodes.map(element) : []) };
-    }
-  };
-  return Promise.resolve(run()).finally(() => { globalThis.DOMParser = previous; });
-}
+  assert.deepEqual(parseOverpassJson(text), [
+    { id: 1, lat: 37.1, lon: -122.1, tags: { amenity: 'drinking_water' }, _type: 'node' },
+    { id: 3, tags: { amenity: 'fountain', drinking_water: 'yes' }, _type: 'way', center: { lat: 37.3, lon: -122.3 } },
+    { id: 4, tags: { landuse: 'cemetery' }, _type: 'relation' },
+    { id: 6, lat: 37.6, lon: -122.6, tags: {}, _type: 'node' }
+  ]);
+  assert.deepEqual(parseOverpassWater(text).map((p) => p.id), [1, 3]);
+  assert.deepEqual(parseOverpassJson('{"elements": []}'), []);
+  assert.throws(() => parseOverpassJson('<osm/>'), SyntaxError);
+});
+
+/** An Overpass JSON answer holding these nodes. */
+const osmJson = (nodes) => JSON.stringify({
+  elements: nodes.map(({ id, lat, lon, tags }) => ({ type: 'node', id, lat, lon, tags }))
+});
 
 test('the client asks the proxy for the refill kind and keeps only refill stops', async () => {
   const sent = [];
-  const fetchImpl = async (_url, options) => { sent.push(JSON.parse(options.body)); return reply(200, '<osm/>'); };
+  const nodes = [
+    { id: 1, lat: 37.1, lon: -122.1, tags: { amenity: 'fuel', name: 'Gas' } },
+    { id: 2, lat: 37.2, lon: -122.2, tags: { amenity: 'cafe' } },
+    { id: 3, lat: 37.3, lon: -122.3, tags: { amenity: 'fuel', drinking_water: 'no' } }
+  ];
+  const fetchImpl = async (_url, options) => { sent.push(JSON.parse(options.body)); return reply(200, osmJson(nodes)); };
 
-  const points = await withStubbedDom(
-    [
-      { id: 1, lat: 37.1, lon: -122.1, tags: { amenity: 'fuel', name: 'Gas' } },
-      { id: 2, lat: 37.2, lon: -122.2, tags: { amenity: 'cafe' } },
-      { id: 3, lat: 37.3, lon: -122.3, tags: { amenity: 'fuel', drinking_water: 'no' } }
-    ],
-    () => fetchOSMRefillPointsAdaptive(BBOX, null, { fetchImpl })
-  );
+  const points = await fetchOSMRefillPointsAdaptive(BBOX, null, { fetchImpl });
 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].kind, 'refill');
@@ -534,17 +540,15 @@ test('directionsUrl points Apple devices at Apple Maps and the rest at Google Ma
 
 test('the client asks the proxy for the nearby kind and keeps only nearby stops', async () => {
   const sent = [];
-  const fetchImpl = async (_url, options) => { sent.push(JSON.parse(options.body)); return reply(200, '<osm/>'); };
+  const nodes = [
+    { id: 1, lat: 37.1, lon: -122.1, tags: { amenity: 'drinking_water' } },
+    { id: 2, lat: 37.2, lon: -122.2, tags: { amenity: 'cafe' } },
+    { id: 3, lat: 37.3, lon: -122.3, tags: { shop: 'convenience' } },
+    { id: 4, lat: 37.4, lon: -122.4, tags: { amenity: 'fountain' } }
+  ];
+  const fetchImpl = async (_url, options) => { sent.push(JSON.parse(options.body)); return reply(200, osmJson(nodes)); };
 
-  const points = await withStubbedDom(
-    [
-      { id: 1, lat: 37.1, lon: -122.1, tags: { amenity: 'drinking_water' } },
-      { id: 2, lat: 37.2, lon: -122.2, tags: { amenity: 'cafe' } },
-      { id: 3, lat: 37.3, lon: -122.3, tags: { shop: 'convenience' } },
-      { id: 4, lat: 37.4, lon: -122.4, tags: { amenity: 'fountain' } }
-    ],
-    () => fetchOSMNearbyPoints(BBOX, null, { fetchImpl })
-  );
+  const points = await fetchOSMNearbyPoints(BBOX, null, { fetchImpl });
 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].kind, 'nearby');

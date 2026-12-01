@@ -14,10 +14,12 @@ const PRIMARY = 'https://primary.example.com/api/interpreter';
 const MIRROR = 'https://mirror.example.com/api/interpreter';
 const SPARE = 'https://spare.example.com/api/interpreter';
 
+const osmFrom = (url) => `{"elements": [], "from": "${url}"}`;
+
 const reply = (status, body = '') => ({
   status,
   ok: status >= 200 && status < 300,
-  headers: { get: (name) => (name === 'content-type' ? 'text/xml' : null) },
+  headers: { get: (name) => (name === 'content-type' ? 'application/json' : null) },
   text: async () => body
 });
 
@@ -35,7 +37,7 @@ function fakeFetch(plan) {
       });
     }
     if (answer instanceof Error) return Promise.reject(answer);
-    return Promise.resolve(reply(answer, `<osm from="${url}"/>`));
+    return Promise.resolve(reply(answer, osmFrom(url)));
   };
   return { fetchImpl, calls };
 }
@@ -56,7 +58,7 @@ test('a healthy primary answers and the mirror is never asked', async () => {
   const result = await run(fetchImpl);
   assert.equal(result.url, PRIMARY);
   assert.equal(result.status, 200);
-  assert.equal(result.body.toString(), `<osm from="${PRIMARY}"/>`);
+  assert.equal(result.body.toString(), osmFrom(PRIMARY));
   assert.deepEqual(calls.map((c) => c.url), [PRIMARY]);
 });
 
@@ -163,7 +165,8 @@ test('parseFallbackUrls keeps http(s) URLs in order and drops anything else', ()
   );
 });
 
-const REMARK = '<?xml version="1.0"?><osm version="0.6"><remark> runtime error: Query timed out in "query" at line 3 after 26 seconds. </remark></osm>';
+const OSM_HEAD = '{\n  "version": 0.6,\n  "generator": "Overpass API",\n  "osm3s": { "copyright": "ODbL" },\n  "elements": [\n';
+const REMARK = `${OSM_HEAD}\n],\n  "remark": "runtime error: Query timed out in \\"query\\" at line 3 after 26 seconds."\n}`;
 const fetchWithBodies = (bodies) => {
   const calls = [];
   const fetchImpl = async (url) => {
@@ -176,18 +179,20 @@ const fetchWithBodies = (bodies) => {
 test('overpassBodyFailure spots a timeout reported inside a 200', () => {
   assert.deepEqual(overpassBodyFailure(Buffer.from(REMARK)), { reason: 'reported a runtime error', status: 413 });
   assert.deepEqual(overpassBodyFailure(Buffer.from('<html>busy</html>')), { reason: 'sent something other than OSM data', status: 504 });
-  assert.equal(overpassBodyFailure(Buffer.from('<?xml version="1.0"?><osm version="0.6"><node id="1"/></osm>')), null);
+  assert.equal(overpassBodyFailure(Buffer.from(`${OSM_HEAD}{ "type": "node", "id": 1 }\n]}`)), null);
   // Other remarks are informational, not failures.
-  assert.equal(overpassBodyFailure(Buffer.from('<osm><remark>note</remark></osm>')), null);
+  assert.equal(overpassBodyFailure(Buffer.from(`${OSM_HEAD}],\n"remark": "note"}`)), null);
+  // XML is not what the proxy asks for any more, so it is not an answer.
+  assert.equal(overpassBodyFailure(Buffer.from('<?xml version="1.0"?><osm version="0.6"></osm>')).status, 504);
 });
 
 test('overpassBodyFailure finds the remark after a large partial answer', () => {
-  const big = `<osm>${'<node id="1"/>'.repeat(100000)}<remark> runtime error: out of memory </remark></osm>`;
+  const big = `${OSM_HEAD}${'{ "type": "node", "id": 1 },'.repeat(100000)}{}\n],\n"remark": "runtime error: out of memory"}`;
   assert.match(overpassBodyFailure(Buffer.from(big)).reason, /runtime error/);
 });
 
 test('a 200 reporting a runtime error moves on to the mirror', async () => {
-  const good = '<osm version="0.6"><node id="1"/></osm>';
+  const good = `${OSM_HEAD}{ "type": "node", "id": 1 }\n]}`;
   const { fetchImpl, calls } = fetchWithBodies({ [PRIMARY]: REMARK, [MIRROR]: good });
   const result = await run(fetchImpl);
   assert.deepEqual(calls, [PRIMARY, MIRROR]);

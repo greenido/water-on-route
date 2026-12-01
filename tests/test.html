@@ -19,7 +19,7 @@
       import {
         fetchOSMWaterPointsAdaptive,
         fetchOSMCoffeePointsAdaptive,
-        parseOsmXmlForWater,
+        parseOverpassWater,
         isPotableWaterTags,
         isCoffeeTags,
         waterSubtypeLabel,
@@ -29,6 +29,7 @@
       } from './osmApi.mjs';
 
       const out = document.getElementById('out');
+      const osmJson = (elements) => JSON.stringify({ version: 0.6, elements });
       function log(status, name, message) {
         const div = document.createElement('div');
         div.className = status ? 'pass' : 'fail';
@@ -40,12 +41,12 @@
         let calls = 0;
         const fakeFetch = async (url) => {
           calls++;
-          // First call returns 400, subsequent calls succeed with minimal XML
+          // First call returns 400, subsequent calls succeed with minimal JSON
           if (calls === 1) {
             return new Response('Bad bbox', { status: 400 });
           }
-          const body = `<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6">\n  <node id="1" lat="10" lon="10">\n    <tag k="amenity" v="drinking_water"/>\n  </node>\n</osm>`;
-          return new Response(body, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+          const body = osmJson([{ type: 'node', id: 1, lat: 10, lon: 10, tags: { amenity: 'drinking_water' } }]);
+          return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
         };
 
         const bbox = { minlat: 0, minlon: 0, maxlat: 1, maxlon: 1 };
@@ -69,8 +70,7 @@
           if (calls < 3) {
             return new Response('Too Many Requests', { status: 429 });
           }
-          const body = `<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6"/>`;
-          return new Response(body, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+          return new Response(osmJson([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
         };
 
         const bbox = { minlat: 0, minlon: 0, maxlat: 0.2, maxlon: 0.2 };
@@ -96,25 +96,15 @@
         log(ok, 'isPotableWaterTags accepts potable / rejects decorative');
       }
 
-      function testParseWaterFountainXml() {
-        const xml = `<?xml version="1.0"?>
-          <osm version="0.6">
-            <node id="10" lat="1" lon="2">
-              <tag k="amenity" v="fountain"/>
-              <tag k="drinking_water" v="yes"/>
-              <tag k="name" v="Park Tap"/>
-            </node>
-            <node id="11" lat="1" lon="3">
-              <tag k="amenity" v="fountain"/>
-              <tag k="drinking_water" v="no"/>
-            </node>
-            <node id="12" lat="1" lon="4">
-              <tag k="amenity" v="fountain"/>
-            </node>
-          </osm>`;
-        const pts = parseOsmXmlForWater(xml);
+      function testParseWaterFountain() {
+        const text = osmJson([
+          { type: 'node', id: 10, lat: 1, lon: 2, tags: { amenity: 'fountain', drinking_water: 'yes', name: 'Park Tap' } },
+          { type: 'node', id: 11, lat: 1, lon: 3, tags: { amenity: 'fountain', drinking_water: 'no' } },
+          { type: 'node', id: 12, lat: 1, lon: 4, tags: { amenity: 'fountain' } }
+        ]);
+        const pts = parseOverpassWater(text);
         const ok = pts.length === 1 && pts[0].id === 10 && waterSubtypeLabel(pts[0].tags) === 'fountain';
-        log(ok, 'parseOsmXmlForWater keeps potable fountain only', `got ${pts.length} pts`);
+        log(ok, 'parseOverpassWater keeps potable fountain only', `got ${pts.length} pts`);
       }
 
       function testCoffeeTagsAndRank() {
@@ -153,17 +143,11 @@
         const fakeFetch = async () => {
           calls++;
           if (calls === 1) return new Response('Bad bbox', { status: 400 });
-          const body = `<?xml version="1.0"?>
-            <osm version="0.6">
-              <node id="5" lat="10" lon="10">
-                <tag k="amenity" v="cafe"/>
-                <tag k="name" v="Test Cafe"/>
-              </node>
-              <node id="6" lat="10" lon="11">
-                <tag k="amenity" v="bar"/>
-              </node>
-            </osm>`;
-          return new Response(body, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+          const body = osmJson([
+            { type: 'node', id: 5, lat: 10, lon: 10, tags: { amenity: 'cafe', name: 'Test Cafe' } },
+            { type: 'node', id: 6, lat: 10, lon: 11, tags: { amenity: 'bar' } }
+          ]);
+          return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
         };
         const bbox = { minlat: 0, minlon: 0, maxlat: 1, maxlon: 1 };
         const pts = await fetchOSMCoffeePointsAdaptive(bbox, null, {
@@ -231,7 +215,7 @@
         try { await testAdaptiveSplitOn400(); } catch (e) { log(false, 'adaptive split handles 400', e.message); }
         try { await testBackoff429(); } catch (e) { log(false, 'exponential backoff triggers on 429', e.message); }
         try { testPotableWaterTags(); } catch (e) { log(false, 'isPotableWaterTags', e.message); }
-        try { testParseWaterFountainXml(); } catch (e) { log(false, 'parseOsmXmlForWater fountain', e.message); }
+        try { testParseWaterFountain(); } catch (e) { log(false, 'parseOverpassWater fountain', e.message); }
         try { testCoffeeTagsAndRank(); } catch (e) { log(false, 'coffee tags + rank', e.message); }
         try { testDedupe(); } catch (e) { log(false, 'dedupe', e.message); }
         try { await testCoffeeAdaptiveSplit(); } catch (e) { log(false, 'coffee adaptive', e.message); }

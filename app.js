@@ -188,8 +188,7 @@ const baseLayers = {
   ...(localTiles ? { 'Local Tiles': localTiles } : {})
 };
 
-let tileLayer = localTiles || osmStandard;
-tileLayer.addTo(map);
+(localTiles || osmStandard).addTo(map);
 
 // Helper to attach robust retry handlers to any base layer
 function attachTileRetryHandlers(layer) {
@@ -226,17 +225,9 @@ attachTileRetryHandlers(openTopo);
 attachTileRetryHandlers(esriWorldImagery);
 attachTileRetryHandlers(localTiles);
 
-// Keep reference to current base layer when user switches
-map.on('baselayerchange', (e) => { tileLayer = e.layer; });
-
 // The layers control can hide route waypoints too; keep the sidebar box honest.
 map.on('overlayadd overlayremove', (e) => {
   if (e.layer === routeWaypointLayer) setRouteWaypointsVisible(e.type === 'overlayadd');
-});
-
-// Force a redraw after zoom completes to ensure any missed tiles are requested
-map.on('zoomend', () => {
-  try { tileLayer.redraw(); } catch (_) {}
 });
 
 // Center on user's current location at startup

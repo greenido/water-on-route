@@ -37,18 +37,19 @@ const RESPONSE_TOO_LARGE = 'RESPONSE_TOO_LARGE';
  * Why a 200 from Overpass is not a usable answer, or null when it is, with the
  * status to report it as. A query that ran out of time or memory may do better
  * as a smaller box, so it is a 413, which the client splits. Anything else that
- * is not OSM data is an error page from a struggling server, so it is a 504,
- * which the client retries as it is. The remark comes after any data, right
- * before the closing tag.
+ * is not Overpass JSON is an error page from a struggling server, so it is a
+ * 504, which the client retries as it is. The remark comes after the elements,
+ * at the end of the object.
  *
  * @param {Buffer} body
  * @returns {{reason: string, status: number}|null}
  */
 function overpassBodyFailure(body) {
-  if (!body.subarray(0, 1024).toString('utf8').includes('<osm')) {
+  const head = body.subarray(0, 1024).toString('utf8');
+  if (!/^\s*\{/.test(head) || !head.includes('"elements"')) {
     return { reason: 'sent something other than OSM data', status: 504 };
   }
-  if (/<remark>\s*runtime error/i.test(body.subarray(-4096).toString('utf8'))) {
+  if (/"remark"\s*:\s*"\s*runtime error/i.test(body.subarray(-4096).toString('utf8'))) {
     return { reason: 'reported a runtime error', status: 413 };
   }
   return null;
