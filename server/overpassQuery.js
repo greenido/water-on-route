@@ -48,7 +48,7 @@ function buildOverpassWaterQuery(b) {
     '["drinking_water"~"^(yes|compatible)$"]'
   ];
   return `
-    [out:xml][timeout:25];
+    [out:json][timeout:25];
     (
 ${forEachElementType(selectors, bboxPart(b))}
     );
@@ -64,7 +64,7 @@ function buildOverpassCoffeeQuery(b) {
     `["amenity"="restaurant"]["cuisine"~"${COFFEE_CUISINE_RE}", i]`
   ];
   return `
-    [out:xml][timeout:25];
+    [out:json][timeout:25];
     (
 ${forEachElementType(selectors, bboxPart(b))}
     );
@@ -98,7 +98,7 @@ function buildOverpassRefillQuery(b) {
     '["waterway"="water_point"]'
   ];
   return `
-    [out:xml][timeout:25];
+    [out:json][timeout:25];
     (
 ${forEachElementType(selectors, bboxPart(b))}
     );
@@ -131,7 +131,7 @@ function buildOverpassNearbyQuery(b) {
     '["amenity"="fuel"]'
   ];
   return `
-    [out:xml][timeout:25];
+    [out:json][timeout:25];
     (
 ${forEachElementType(selectors, bboxPart(b))}
     );

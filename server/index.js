@@ -893,7 +893,7 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
       // Only successful bodies are worth keeping; an error page cached for six
       // hours would be far worse than re-asking.
       if (answer.ok) {
-        const ct = answer.contentType || 'text/xml; charset=utf-8';
+        const ct = answer.contentType || 'application/json; charset=utf-8';
         overpassCache.set(key, answer.body, ct);
         if (isPersistedKind(kind)) overpassDiskCache.set(key, answer.body, ct);
       }
@@ -901,7 +901,7 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
     });
     if (isUpstreamFailure(upstream.status) && await sendStaleOverpass(res, kind, key, `upstream ${upstream.status}`)) return;
     res.status(upstream.status);
-    res.setHeader('Content-Type', upstream.contentType || 'text/xml; charset=utf-8');
+    res.setHeader('Content-Type', upstream.contentType || 'application/json; charset=utf-8');
     res.setHeader('X-Cache', 'MISS');
     return res.send(upstream.body);
   } catch (err) {

@@ -74,7 +74,7 @@ test('no client-controlled text can reach the query', () => {
   const query = buildQueryForKind('water', BBOX);
   assert.ok(!query.includes('undefined'));
   assert.ok(!query.includes('[object'));
-  assert.match(query, /^\s*\[out:xml\]\[timeout:25\];/);
+  assert.match(query, /^\s*\[out:json\]\[timeout:25\];/);
 });
 
 test('refill query asks for the stops a rider actually uses', () => {

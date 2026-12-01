@@ -15,6 +15,13 @@ const sqlite3 = require('sqlite3');
 /** Bbox rounding, ~11 m. Coarse enough to hit on a reloaded route. */
 const KEY_PRECISION = 4;
 
+/**
+ * What the stored bodies are. Part of every key, so a change of format leaves
+ * the old entries unread until they age out, instead of handing a client
+ * something it cannot parse.
+ */
+const BODY_FORMAT = 'json';
+
 function roundKeyPart(value) {
   return Number(value).toFixed(KEY_PRECISION);
 }
@@ -26,6 +33,7 @@ function roundKeyPart(value) {
  */
 function cacheKey(kind, bbox) {
   return [
+    BODY_FORMAT,
     kind,
     roundKeyPart(bbox.minlat),
     roundKeyPart(bbox.minlon),

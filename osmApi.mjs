@@ -190,10 +190,10 @@ export const OVERPASS_CLIENT_TIMEOUT_MS = 65000;
  * server-side so the endpoint cannot be used to run arbitrary queries.
  *
  * @param {object} bbox {minlat, minlon, maxlat, maxlon}
- * @param {'water'|'coffee'} kind
- * @returns {Promise<string>} Overpass XML
+ * @param {string} kind one of the proxy's kinds
+ * @returns {Promise<string>} Overpass JSON, as text
  */
-export async function fetchOverpassXml(bbox, kind = 'water', timeoutMs = OVERPASS_CLIENT_TIMEOUT_MS, fetchImpl, signal) {
+export async function fetchOverpassText(bbox, kind = 'water', timeoutMs = OVERPASS_CLIENT_TIMEOUT_MS, fetchImpl, signal) {
   const resp = await fetchWithTimeout(
     getOverpassUrl(),
     {
@@ -216,109 +216,41 @@ export async function fetchOverpassXml(bbox, kind = 'water', timeoutMs = OVERPAS
   return await resp.text();
 }
 
-function collectTags(el) {
-  const tagEls = Array.from(el.getElementsByTagName('tag'));
-  const tags = {};
-  for (const t of tagEls) {
-    const k = t.getAttribute('k');
-    const v = t.getAttribute('v');
-    if (k) tags[k] = v;
-  }
-  return tags;
-}
-
-// Parse generic POIs (cafe/coffee/restaurant) similarly to water parser
-export function parseOsmXmlGeneric(xmlText) {
-  const parser = new DOMParser();
-  const xml = parser.parseFromString(xmlText, 'application/xml');
+/**
+ * Overpass JSON to points. Nodes carry lat/lon; ways and relations, asked for
+ * with `out center`, carry a center instead.
+ *
+ * JSON rather than XML: JSON.parse is far quicker than DOMParser plus walking
+ * every <tag> element, which on a phone held the main thread for a dense city
+ * square, and the answers are smaller.
+ *
+ * @param {string} text
+ * @returns {Array<object>}
+ */
+export function parseOverpassJson(text) {
+  const data = JSON.parse(text);
   const results = [];
-
-  // Nodes
-  for (const node of Array.from(xml.getElementsByTagName('node'))) {
-    const tags = collectTags(node);
-    const id = Number(node.getAttribute('id'));
-    const lat = Number(node.getAttribute('lat'));
-    const lon = Number(node.getAttribute('lon'));
-    if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      results.push({ id, lat, lon, tags, _type: 'node' });
+  for (const el of data?.elements || []) {
+    const tags = el.tags || {};
+    const id = Number(el.id);
+    if (el.type === 'node') {
+      if (Number.isFinite(el.lat) && Number.isFinite(el.lon)) {
+        results.push({ id, lat: el.lat, lon: el.lon, tags, _type: 'node' });
+      }
+    } else if (el.type === 'way' || el.type === 'relation') {
+      const result = { id, tags, _type: el.type };
+      if (Number.isFinite(el.center?.lat) && Number.isFinite(el.center?.lon)) {
+        result.center = { lat: el.center.lat, lon: el.center.lon };
+      }
+      results.push(result);
     }
   }
-
-  // Ways
-  for (const way of Array.from(xml.getElementsByTagName('way'))) {
-    const tags = collectTags(way);
-    const id = Number(way.getAttribute('id'));
-    const centerEl = way.getElementsByTagName('center')[0];
-    const lat = centerEl ? Number(centerEl.getAttribute('lat')) : NaN;
-    const lon = centerEl ? Number(centerEl.getAttribute('lon')) : NaN;
-    const result = { id, tags, _type: 'way' };
-    if (Number.isFinite(lat) && Number.isFinite(lon)) result.center = { lat, lon };
-    results.push(result);
-  }
-
-  // Relations
-  for (const rel of Array.from(xml.getElementsByTagName('relation'))) {
-    const tags = collectTags(rel);
-    const id = Number(rel.getAttribute('id'));
-    const centerEl = rel.getElementsByTagName('center')[0];
-    const lat = centerEl ? Number(centerEl.getAttribute('lat')) : NaN;
-    const lon = centerEl ? Number(centerEl.getAttribute('lon')) : NaN;
-    const result = { id, tags, _type: 'relation' };
-    if (Number.isFinite(lat) && Number.isFinite(lon)) result.center = { lat, lon };
-    results.push(result);
-  }
-
   return results;
 }
 
-export function parseOsmXmlForWater(xmlText) {
-  const parser = new DOMParser();
-  const xml = parser.parseFromString(xmlText, 'application/xml');
-  const results = [];
-
-  // Nodes
-  for (const node of Array.from(xml.getElementsByTagName('node'))) {
-    const tags = collectTags(node);
-    if (!isPotableWaterTags(tags)) continue;
-    const id = Number(node.getAttribute('id'));
-    const lat = Number(node.getAttribute('lat'));
-    const lon = Number(node.getAttribute('lon'));
-    if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      results.push({ id, lat, lon, tags, _type: 'node' });
-    }
-  }
-
-  // Ways (from Overpass, with optional <center lat="" lon=""/>)
-  for (const way of Array.from(xml.getElementsByTagName('way'))) {
-    const tags = collectTags(way);
-    if (!isPotableWaterTags(tags)) continue;
-    const id = Number(way.getAttribute('id'));
-    const centerEl = way.getElementsByTagName('center')[0];
-    const lat = centerEl ? Number(centerEl.getAttribute('lat')) : NaN;
-    const lon = centerEl ? Number(centerEl.getAttribute('lon')) : NaN;
-    const result = { id, tags, _type: 'way' };
-    if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      result.center = { lat, lon };
-    }
-    results.push(result);
-  }
-
-  // Relations (from Overpass, with optional <center/>)
-  for (const rel of Array.from(xml.getElementsByTagName('relation'))) {
-    const tags = collectTags(rel);
-    if (!isPotableWaterTags(tags)) continue;
-    const id = Number(rel.getAttribute('id'));
-    const centerEl = rel.getElementsByTagName('center')[0];
-    const lat = centerEl ? Number(centerEl.getAttribute('lat')) : NaN;
-    const lon = centerEl ? Number(centerEl.getAttribute('lon')) : NaN;
-    const result = { id, tags, _type: 'relation' };
-    if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      result.center = { lat, lon };
-    }
-    results.push(result);
-  }
-
-  return results;
+/** Overpass JSON to the potable water points in it. */
+export function parseOverpassWater(text) {
+  return parseOverpassJson(text).filter((p) => isPotableWaterTags(p.tags));
 }
 
 export function bboxSpan(b) {
@@ -390,7 +322,7 @@ function getStatusFromError(err) {
  * @param {function|null} onProgress
  * @param {object} options
  * @param {'water'|'coffee'} [options.kind]
- * @param {function} [options.parseXml] - XML → points (default: water parser)
+ * @param {function} [options.parse] - Overpass JSON text → points (default: water parser)
  */
 export async function fetchOverpassPointsAdaptive(bbox, onProgress, options = {}) {
   const fetchBox = createBoxFetcher(onProgress, options);
@@ -419,7 +351,7 @@ function createBoxFetcher(onProgress, options) {
   const signal = options.signal;
   const fetchImpl = options.fetchImpl; // optional for tests
   const kind = options.kind ?? 'water';
-  const parseXml = options.parseXml ?? parseOsmXmlForWater;
+  const parse = options.parse ?? parseOverpassWater;
   // Overpass hands out a small number of slots per client; a couple of
   // requests in flight overlaps the latency without provoking 429s.
   const limit = createLimiter(options.concurrency ?? 2);
@@ -431,14 +363,14 @@ function createBoxFetcher(onProgress, options) {
       try {
         // Only the network call is limited, so a parent awaiting its quads is
         // never occupying a slot.
-        const xml = await limit(() => {
+        const text = await limit(() => {
           const remainingMs = deadlineAt - Date.now();
           if (signal?.aborted || remainingMs <= 0) throw new Error('The search stopped before reaching this section');
-          return fetchOverpassXml(tile, kind, Math.min(timeoutMs, remainingMs), fetchImpl, signal);
+          return fetchOverpassText(tile, kind, Math.min(timeoutMs, remainingMs), fetchImpl, signal);
         });
         box.fetched++;
         if (onProgress) onProgress(box.fetched, undefined);
-        return parseXml(xml);
+        return parse(text);
       } catch (e) {
         const status = getStatusFromError(e);
         const span = bboxSpan(tile);
@@ -494,7 +426,7 @@ export async function fetchRoutePoints(kind, tiles, onProgress, options = {}) {
     ...options,
     deadlineAt: Date.now() + (options.budgetMs ?? ROUTE_SEARCH_BUDGET_MS),
     kind,
-    parseXml: ROUTE_PARSERS[kind]
+    parse: ROUTE_PARSERS[kind]
   });
   const collected = [];
   let doneTiles = 0;
@@ -516,19 +448,19 @@ export async function fetchRoutePoints(kind, tiles, onProgress, options = {}) {
   return { points: dedupePointsByTypeId(collected), failedTiles, totalTiles: tiles.length, lastError };
 }
 
-const parseCoffeeXml = (xml) => parseOsmXmlGeneric(xml).filter((p) => isCoffeeTags(p.tags));
-const parseRefillXml = (xml) => parseOsmXmlGeneric(xml).filter((p) => isRefillTags(p.tags));
+const parseCoffee = (text) => parseOverpassJson(text).filter((p) => isCoffeeTags(p.tags));
+const parseRefill = (text) => parseOverpassJson(text).filter((p) => isRefillTags(p.tags));
 const ROUTE_PARSERS = {
-  water: parseOsmXmlForWater,
-  coffee: parseCoffeeXml,
-  refill: parseRefillXml
+  water: parseOverpassWater,
+  coffee: parseCoffee,
+  refill: parseRefill
 };
 
 export async function fetchOSMWaterPointsAdaptive(bbox, onProgress, options = {}) {
   return fetchOverpassPointsAdaptive(bbox, onProgress, {
     ...options,
     kind: 'water',
-    parseXml: parseOsmXmlForWater,
+    parse: parseOverpassWater,
   });
 }
 
@@ -536,7 +468,7 @@ export async function fetchOSMCoffeePointsAdaptive(bbox, onProgress, options = {
   return fetchOverpassPointsAdaptive(bbox, onProgress, {
     ...options,
     kind: 'coffee',
-    parseXml: parseCoffeeXml,
+    parse: parseCoffee,
   });
 }
 
@@ -613,7 +545,7 @@ export async function fetchOSMRefillPointsAdaptive(bbox, onProgress, options = {
   return fetchOverpassPointsAdaptive(bbox, onProgress, {
     ...options,
     kind: 'refill',
-    parseXml: parseRefillXml,
+    parse: parseRefill,
   });
 }
 
@@ -725,6 +657,6 @@ export async function fetchOSMNearbyPoints(bbox, onProgress, options = {}) {
   return fetchOverpassPointsAdaptive(bbox, onProgress, {
     ...options,
     kind: 'nearby',
-    parseXml: (xml) => parseOsmXmlGeneric(xml).filter((p) => nearbyKind(p.tags) !== null),
+    parse: (text) => parseOverpassJson(text).filter((p) => nearbyKind(p.tags) !== null),
   });
 }

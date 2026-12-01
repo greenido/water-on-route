@@ -7,32 +7,15 @@ const TILE_A = { minlat: 37, minlon: -122, maxlat: 37.5, maxlon: -121.5 };
 const TILE_B = { minlat: 37, minlon: -121.5, maxlat: 37.5, maxlon: -121 };
 const answer = (status, body = '') => ({ ok: status >= 200 && status < 300, status, text: async () => body });
 const boxOf = (options) => JSON.parse(options.body).bbox;
-const NODE_XML = (id) => `<osm id="${id}"/>`;
-
-/**
- * fetchRoutePoints parses with the real XML parser, which needs DOMParser, so
- * give it the small part of one these answers need.
- */
-function withFakeDom(run) {
-  const previous = globalThis.DOMParser;
-  globalThis.DOMParser = class {
-    parseFromString(xml) {
-      const id = Number(/id="(\d+)"/.exec(xml)?.[1] ?? NaN);
-      const node = {
-        getElementsByTagName: () => [],
-        getAttribute: (name) => ({ id, lat: 37, lon: -122 })[name]
-      };
-      const tagEl = { getAttribute: (name) => ({ k: 'amenity', v: 'drinking_water' })[name] };
-      node.getElementsByTagName = (tag) => (tag === 'tag' ? [tagEl] : []);
-      return { getElementsByTagName: (tag) => (tag === 'node' && Number.isFinite(id) ? [node] : []) };
-    }
-  };
-  return Promise.resolve().then(run).finally(() => { globalThis.DOMParser = previous; });
-}
+const NODE_JSON = (id) => JSON.stringify({
+  elements: [{ type: 'node', id, lat: 37, lon: -122, tags: { amenity: 'drinking_water' } }]
+});
+/** The parser is plain JSON now, so there is no DOM to fake; kept as a wrapper. */
+const withFakeDom = (run) => Promise.resolve().then(run);
 
 test('fetchRoutePoints merges every square and reports no gaps', () => withFakeDom(async () => {
   let id = 0;
-  const fetchImpl = async () => answer(200, NODE_XML(++id));
+  const fetchImpl = async () => answer(200, NODE_JSON(++id));
   const result = await fetchRoutePoints('water', [TILE_A, TILE_B], null, { fetchImpl });
   assert.equal(result.points.length, 2);
   assert.equal(result.failedTiles, 0);
@@ -40,7 +23,7 @@ test('fetchRoutePoints merges every square and reports no gaps', () => withFakeD
 }));
 
 test('fetchRoutePoints keeps the squares that worked and counts the one that did not', () => withFakeDom(async () => {
-  const fetchImpl = async (_url, options) => (boxOf(options).minlon === TILE_B.minlon ? answer(500, 'no') : answer(200, NODE_XML(1)));
+  const fetchImpl = async (_url, options) => (boxOf(options).minlon === TILE_B.minlon ? answer(500, 'no') : answer(200, NODE_JSON(1)));
   const result = await fetchRoutePoints('water', [TILE_A, TILE_B], null, { fetchImpl, initialBackoffMs: 0 });
   assert.equal(result.points.length, 1);
   assert.equal(result.failedTiles, 1);
@@ -58,7 +41,7 @@ test('fetchRoutePoints reports it when nothing at all came back', () => withFake
 
 test('fetchRoutePoints on an empty route asks for nothing', () => withFakeDom(async () => {
   let calls = 0;
-  const fetchImpl = async () => { calls++; return answer(200, '<osm/>'); };
+  const fetchImpl = async () => { calls++; return answer(200, '{"elements":[]}'); };
   assert.deepEqual(await fetchRoutePoints('water', [], null, { fetchImpl }), { points: [], failedTiles: 0, totalTiles: 0, lastError: null });
   assert.equal(calls, 0);
 }));
@@ -70,7 +53,7 @@ test('a response over the proxy size limit is split, not fatal', () => withFakeD
   const fetchImpl = async (_url, options) => {
     calls++;
     const { minlat, maxlat } = boxOf(options);
-    return maxlat - minlat > 0.3 ? answer(413, 'too big') : answer(200, NODE_XML(calls));
+    return maxlat - minlat > 0.3 ? answer(413, 'too big') : answer(200, NODE_JSON(calls));
   };
   const result = await fetchRoutePoints('water', [TILE_A], null, { fetchImpl, initialBackoffMs: 0 });
   assert.equal(calls, 5);
@@ -91,7 +74,7 @@ for (const status of [429, 502, 503, 504]) {
     const boxes = [];
     const fetchImpl = async (_url, options) => {
       boxes.push(boxOf(options));
-      return boxes.length <= 2 ? answer(status, 'busy') : answer(200, NODE_XML(1));
+      return boxes.length <= 2 ? answer(status, 'busy') : answer(200, NODE_JSON(1));
     };
     const result = await fetchRoutePoints('water', [TILE_A], null, { fetchImpl, busyBackoffMs: 0 });
     assert.equal(boxes.length, 3);
@@ -103,7 +86,7 @@ for (const status of [429, 502, 503, 504]) {
 
 test('a square refused for being at capacity is asked again', () => withFakeDom(async () => {
   let calls = 0;
-  const fetchImpl = async () => { calls++; return calls <= 2 ? answer(502, 'at capacity') : answer(200, NODE_XML(1)); };
+  const fetchImpl = async () => { calls++; return calls <= 2 ? answer(502, 'at capacity') : answer(200, NODE_JSON(1)); };
   const result = await fetchRoutePoints('water', [TILE_A], null, { fetchImpl, busyBackoffMs: 0 });
   assert.equal(calls, 3);
   assert.equal(result.failedTiles, 0);
@@ -111,7 +94,7 @@ test('a square refused for being at capacity is asked again', () => withFakeDom(
 
 test('the wait before asking again grows, because that refusal comes back within a second', () => withFakeDom(async () => {
   const stamps = [];
-  const fetchImpl = async () => { stamps.push(Date.now()); return stamps.length <= 2 ? answer(503, 'at capacity') : answer(200, NODE_XML(1)); };
+  const fetchImpl = async () => { stamps.push(Date.now()); return stamps.length <= 2 ? answer(503, 'at capacity') : answer(200, NODE_JSON(1)); };
   await fetchRoutePoints('water', [TILE_A], null, { fetchImpl, busyBackoffMs: 20 });
   const first = stamps[1] - stamps[0];
   const second = stamps[2] - stamps[1];
@@ -122,7 +105,7 @@ test('the wait before asking again grows, because that refusal comes back within
 test('a square still at capacity after the retries is reported, and not retried forever', () => withFakeDom(async () => {
   let aCalls = 0;
   const fetchImpl = async (_url, options) => {
-    if (boxOf(options).minlon !== TILE_A.minlon) return answer(200, NODE_XML(1));
+    if (boxOf(options).minlon !== TILE_A.minlon) return answer(200, NODE_JSON(1));
     aCalls++;
     return answer(503, 'at capacity');
   };
@@ -139,7 +122,7 @@ test('the two-in-flight cap holds across squares, not per square', () => withFak
     peak = Math.max(peak, active);
     await new Promise((resolve) => setTimeout(resolve, 2));
     active--;
-    return answer(200, '<osm/>');
+    return answer(200, '{"elements":[]}');
   };
   const tiles = Array.from({ length: 8 }, (_, i) => ({ ...TILE_A, minlon: TILE_A.minlon + i, maxlon: TILE_A.maxlon + i }));
   await fetchRoutePoints('water', tiles, null, { fetchImpl });
@@ -148,7 +131,7 @@ test('the two-in-flight cap holds across squares, not per square', () => withFak
 
 test('progress arrives as each square finishes, with everything found so far', () => withFakeDom(async () => {
   const fetchImpl = async (_url, options) => (
-    boxOf(options).minlon === TILE_B.minlon ? answer(500, 'no') : answer(200, NODE_XML(1))
+    boxOf(options).minlon === TILE_B.minlon ? answer(500, 'no') : answer(200, NODE_JSON(1))
   );
   const seen = [];
   await fetchRoutePoints('water', [TILE_A, TILE_B], (progress) => seen.push({ ...progress, points: progress.points.length }), { fetchImpl });
@@ -195,7 +178,7 @@ test('other squares keep moving while a busy one waits for its retry', () => wit
   const fetchImpl = async (_url, options) => {
     const name = boxOf(options).minlon === TILE_A.minlon ? 'A' : 'B';
     order.push(name);
-    return name === 'A' && order.filter((n) => n === 'A').length === 1 ? answer(503, 'busy') : answer(200, NODE_XML(order.length));
+    return name === 'A' && order.filter((n) => n === 'A').length === 1 ? answer(503, 'busy') : answer(200, NODE_JSON(order.length));
   };
   await fetchRoutePoints('water', [TILE_A, TILE_B], null, { fetchImpl, busyBackoffMs: 10, concurrency: 1 });
   assert.deepEqual(order, ['A', 'B', 'A']);
