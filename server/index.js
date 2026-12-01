@@ -856,10 +856,13 @@ app.get('/tiles/:z/:x/:y.png', tileLimiter, async (req, res) => {
       });
       res.status(upstreamResp.status);
       res.setHeader('Content-Type', upstreamResp.headers.get('content-type') || 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
       if (!upstreamResp.ok) {
+        // A 429 or 503 cached for an hour left a hole in the map long after
+        // the tile server recovered.
+        res.setHeader('Cache-Control', 'no-store');
         return res.send(await readUpstreamBody(upstreamResp, 64 * 1024));
       }
+      res.setHeader('Cache-Control', 'public, max-age=3600');
       const buf = await readUpstreamBody(
         upstreamResp,
         TILE_MAX_RESPONSE_BYTES
