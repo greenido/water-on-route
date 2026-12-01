@@ -122,9 +122,14 @@ app.use(helmet({
       defaultSrc: ["'self'"],
       // The page's libraries are served from here (/vendor). The admin page's
       // CDN scripts carry the nonce, which allows them wherever they come from.
+      // jsdelivr stays for one thing: fitToGeoJSON.mjs imports fit-file-parser's
+      // bundled ESM build from it when a FIT file is opened. That package pulls
+      // in the CommonJS 'buffer' module, so it cannot be served from
+      // node_modules as it is without a bundling step.
       scriptSrc: [
         "'self'",
-        (_req, res) => `'nonce-${res.locals.cspNonce}'`
+        (_req, res) => `'nonce-${res.locals.cspNonce}'`,
+        'https://cdn.jsdelivr.net'
       ],
       // jsdelivr: the admin page's datatables stylesheet.
       styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
