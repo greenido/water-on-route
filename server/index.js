@@ -265,10 +265,7 @@ for (const [route, { file, type }] of Object.entries(STATIC_ASSETS)) {
   });
 }
 // leaflet.css loads its control and marker images relative to itself.
-app.use('/vendor/leaflet/images', express.static(path.join(__dirname, '../node_modules/leaflet/dist/images'), {
-  fallthrough: false,
-  index: false
-}));
+app.use('/vendor/leaflet/images', express.static(path.join(__dirname, '../node_modules/leaflet/dist/images'), { index: false }));
 
 // Basic auth middleware for admin endpoints
 function requireBasicAuth(req, res, next) {
