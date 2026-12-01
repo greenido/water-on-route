@@ -222,6 +222,9 @@ app.get('/favicon.ico', (req, res) => {
   res.sendFile(path.join(__dirname, '../favicon.svg'));
 });
 
+// App icons for the manifest and iOS home screens (icons/), a fixed directory.
+app.use('/icons', express.static(path.join(__dirname, '../icons'), { index: false }));
+
 // Health
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
@@ -246,6 +249,10 @@ const STATIC_ASSETS = {
   '/geo.mjs': { file: '../geo.mjs', type: 'text/javascript' },
   '/osmApi.mjs': { file: '../osmApi.mjs', type: 'text/javascript' },
   '/fitToGeoJSON.mjs': { file: '../fitToGeoJSON.mjs', type: 'text/javascript' },
+  // Lets phones add the app to the home screen with a name, icon and a
+  // "Find water near me" shortcut. No service worker: the app is no use
+  // offline, since every answer comes from OpenStreetMap.
+  '/manifest.webmanifest': { file: '../manifest.webmanifest', type: 'application/manifest+json' },
   '/styles.css': { file: '../styles.css', type: 'text/css' },
   // built by `npm run build:css`
   '/tailwind.css': { file: '../tailwind.css', type: 'text/css' },

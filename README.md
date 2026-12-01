@@ -13,7 +13,10 @@ Find potable water sources along a GPX or Garmin FIT route. Upload a route file,
   stations, nearest first, with distance, direction, hours and a "Go" button that opens
   directions (Apple Maps on iPhone, Google Maps elsewhere). It searches 1.5 km around you,
   widens to 5 km when there is little nearby, and "Search wider" goes to 15 km. Open
-  `/?near` (or add it to your home screen) to start straight into a search
+  `/?near` to start straight into a search
+- Add to home screen: a web app manifest gives phones a name, icons and a "Find water near me"
+  shortcut. There is no service worker on purpose: every answer comes from OpenStreetMap, so the
+  app needs a connection anyway
 - Upload or drag-and-drop a `.gpx` or Garmin `.fit` file
 - Interactive map with your route, water markers, and optional coffee markers
 - Broader potable-water OSM coverage (fountains, water points, taps) plus coffee search ranked by distance and OSM signals
@@ -327,6 +330,8 @@ The Express server exposes a few endpoints:
   policy existed have no expiry date and are kept until an admin removes them.
 - Sharing stores the route until the link is deleted, by the device that created it
   or by an admin. Links created before delete tokens existed can only be removed by an admin.
+- The page asks for your location only when you tap "Find water near me". If you have allowed
+  it before, the map also starts where you are; otherwise it starts on a world view.
 - "Find water near me" uses your location only in the browser. The server sees a box a few
   kilometres across, rounded to a ~500 m grid, and keeps OpenStreetMap's answer for that box
   in its in-memory cache. The box is never written to the database or tied to a route.
