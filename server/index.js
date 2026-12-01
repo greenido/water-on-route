@@ -9,7 +9,7 @@
  *   GET  /favicon.svg        → favicon (also as .ico)
  *   GET  /health             → health check
  *   POST /api/overpass       → Overpass passthrough (form-urlencoded or JSON { query })
- *   GET  /tiles/:z/:x/:y.png → Tile proxy to configured OSM tile server
+ *   GET  /tiles/:z/:x/:y.png → Tile proxy, only when TILE_URL_TEMPLATE is set
  *
  * Environment variables:
  *   PORT                    → listening port (default 3000)
@@ -18,7 +18,8 @@
  *   OVERPASS_TIMEOUT_MS     → total time budget for one Overpass request, fallbacks included
  *   OVERPASS_ATTEMPT_TIMEOUT_MS → cap per upstream before moving on to the next
  *   OVERPASS_USER_AGENT     → UA string for Overpass requests
- *   TILE_URL_TEMPLATE       → tile URL template, e.g. https://tile.openstreetmap.org/{z}/{x}/{y}.png
+ *   TILE_URL_TEMPLATE       → tile server to proxy, e.g. http://localhost:8080/data/v3/{z}/{x}/{y}.png
+ *                             (unset: browsers load OpenStreetMap tiles directly)
  *   TILE_TIMEOUT_MS         → timeout for tile fetches
  *   TILE_USER_AGENT         → UA string for tile requests
  */
@@ -77,7 +78,11 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
 // Configurable upstreams
 const OVERPASS_URL = process.env.OVERPASS_URL || 'https://overpass-api.de/api/interpreter';
-const TILE_URL_TEMPLATE = process.env.TILE_URL_TEMPLATE || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+// Unset by default: browsers load OpenStreetMap's tiles directly. Proxying them
+// sent every tile for every rider through this one machine and IP, with no
+// cache, which is slower for anyone far from it and what OSM's tile policy asks
+// heavy users not to do. Set it to put a tile server of your own on the map.
+const TILE_URL_TEMPLATE = process.env.TILE_URL_TEMPLATE || null;
 const OVERPASS_TIMEOUT_MS = positiveInteger(process.env.OVERPASS_TIMEOUT_MS, 60000, 1000, 120000);
 // A primary stuck in its queue gives up after this, leaving the rest of
 // OVERPASS_TIMEOUT_MS to a fallback (see server/overpassUpstream.js).
@@ -127,6 +132,7 @@ app.use(helmet({
         'data:',
         'blob:',
         'https://unpkg.com',
+        'https://tile.openstreetmap.org',
         'https://*.tile.openstreetmap.org',
         'https://*.tile.opentopomap.org',
         'https://server.arcgisonline.com'
@@ -214,10 +220,10 @@ app.get('/', (req, res) => {
 app.get('/config.js', (_req, res) => {
   res.type('application/javascript');
   res.setHeader('Cache-Control', 'no-store');
-  res.send(`window.WOR_CONFIG = Object.freeze({
-    overpassUrl: '/api/overpass',
-    tileUrl: '/tiles/{z}/{x}/{y}.png'
-  });`);
+  const config = { overpassUrl: '/api/overpass' };
+  // The "Local Tiles" layer exists only when there is a tile server to proxy.
+  if (TILE_URL_TEMPLATE) config.tileUrl = '/tiles/{z}/{x}/{y}.png';
+  res.send(`window.WOR_CONFIG = Object.freeze(${JSON.stringify(config)});`);
 });
 
 // Client assets, served explicitly so nothing outside this list is reachable.
@@ -892,8 +898,9 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
   }
 });
 
-// Simple tile proxy
+// Tile proxy for a tile server of your own (TILE_URL_TEMPLATE)
 app.get('/tiles/:z/:x/:y.png', tileLimiter, async (req, res) => {
+  if (!TILE_URL_TEMPLATE) return res.status(404).send('No tile server is configured');
   const coordinates = validateTileCoordinates(req.params.z, req.params.x, req.params.y);
   if (!coordinates) return res.status(400).send('Invalid tile coordinates');
   const { z, x, y } = coordinates;
@@ -968,7 +975,7 @@ initDatabase()
     app.listen(PORT, () => {
       console.log(`🍎 Local proxy listening on http://localhost:${PORT}`);
       console.log(`🍯 Overpass upstream: ${OVERPASS_UPSTREAMS.join(' → ')}`);
-      console.log(`🍯 Tile upstream: ${TILE_URL_TEMPLATE}`);
+      console.log(`🍯 Tile upstream: ${TILE_URL_TEMPLATE || 'none (browsers load OpenStreetMap tiles directly)'}`);
       console.log(`㏈ - Database initialized at ${DB_PATH}`);
     });
   })

@@ -152,11 +152,15 @@ const baseTileOptions = {
   // Request tiles when the map is idle to avoid flooding during animation
   updateWhenIdle: true,
   // Ensure CORS works with the proxy and CDN
-  crossOrigin: true
+  crossOrigin: true,
+  // The page sends no Referer at all (helmet's default), and OpenStreetMap's
+  // tile servers turn away requests without one. The origin is enough.
+  referrerPolicy: 'strict-origin-when-cross-origin'
 };
 
 // Define popular base layers
-const osmStandard = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+// The a/b/c subdomains are deprecated: over HTTP/2 one host is faster.
+const osmStandard = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   ...baseTileOptions,
   attribution: '© OpenStreetMap contributors'
 });

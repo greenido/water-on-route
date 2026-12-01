@@ -29,7 +29,8 @@ Find potable water sources along a GPX or Garmin FIT route. Upload a route file,
   rely on: springs, untagged taps and seasonal taps are marked "unconfirmed" and shown as a separate line
 - Elevation strip under the map with a tick per water point and the dry stretch shaded
 - One-click download of an enriched `.gpx` whose waypoints are named `km 47.0 — Fountain`
-- Local proxy for Overpass and tiles to avoid CORS and respect usage policies
+- Local proxy for Overpass to avoid CORS and respect its usage policy; map tiles load straight from
+  OpenStreetMap unless you point the app at a tile server of your own
 - Optional Docker stack to run Overpass and a local raster tile server
 - Optionally save uploaded routes to SQLite and review them in an admin table
 
@@ -113,7 +114,8 @@ Notes:
   - Serves static frontend files
   - Proxies POST `/api/overpass` to the configured Overpass endpoint, falling back to a
     mirror when it is busy (see `server/overpassUpstream.js`)
-  - Proxies GET `/tiles/{z}/{x}/{y}.png` to the configured tile source
+  - Proxies GET `/tiles/{z}/{x}/{y}.png` to `TILE_URL_TEMPLATE`, when one is set. Without it, browsers load
+    OpenStreetMap's tiles directly
   - Adds timeouts and simple headers; avoids browser CORS issues
 
 - Optional Services (`docker-compose.yml`)
@@ -193,7 +195,10 @@ If you leave variables unset, sane defaults will be used:
 - `OVERPASS_USER_AGENT`: sent to every Overpass upstream (default
   `water-on-route/1.0 (+https://github.com/greenido/water-on-route)`). overpass-api.de answers
   generic agents such as `node` or `curl` with `406 Not Acceptable`
-- `TILE_URL_TEMPLATE`: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`
+- `TILE_URL_TEMPLATE`: a tile server to proxy at `/tiles`, shown as the "Local Tiles" layer. Unset by default:
+  browsers then load `https://tile.openstreetmap.org/{z}/{x}/{y}.png` directly, which is faster for riders far
+  from the server and keeps one server IP from carrying everyone's tiles. Set it only for a tile server of your
+  own; pointing it at the public OSM servers puts all that traffic back through the proxy
 - `PORT`: `3000`
 - `ROUTES_DB_PATH`: path to SQLite file (default `/data/routes.sqlite3` if available)
 - `TRUST_PROXY_HOPS`: trusted reverse-proxy hop count (Fly.io uses `1`);
@@ -222,15 +227,14 @@ If you leave variables unset, sane defaults will be used:
 Copy `.env.example` to `.env` for the complete configuration template. Never
 commit `.env` or real credentials.
 
-The frontend is preconfigured in `index.html` to call the local proxy:
+The server writes the frontend's configuration as `/config.js`, which `index.html` loads first:
 
-```html
-<script>
-  window.WOR_CONFIG = {
-    overpassUrl: 'http://localhost:3000/api/overpass',
-    tileUrl: 'http://localhost:3000/tiles/{z}/{x}/{y}.png'
-  };
-  </script>
+```js
+window.WOR_CONFIG = Object.freeze({
+  overpassUrl: '/api/overpass',
+  // only when TILE_URL_TEMPLATE is set
+  tileUrl: '/tiles/{z}/{x}/{y}.png'
+});
 ```
 
 ---
@@ -271,8 +275,8 @@ The Express server exposes a few endpoints:
     never cached. An answer over the size limit, or a runtime error from every upstream, comes back as `413`, which
     the client treats as a signal to split. A busy upstream comes back as its own status, which the client retries
   - Returns the Overpass response as text, passing through the content-type when available
-- `GET /tiles/{z}/{x}/{y}.png` – tile proxy
-  - Fetches the tile from `TILE_URL_TEMPLATE` and forwards it with caching headers
+- `GET /tiles/{z}/{x}/{y}.png` – tile proxy, only when `TILE_URL_TEMPLATE` is set (`404` otherwise)
+  - Fetches the tile from `TILE_URL_TEMPLATE` and forwards it; only successful tiles are cacheable
 
 ### Routes persistence API
 
@@ -382,7 +386,8 @@ Ensure your service listens on port 3000 (already configured) and the volume mou
   - Increase `OVERPASS_TIMEOUT_MS` on the proxy if needed, up to about 60 s: the browser stops waiting at 65 s.
 
 - Tiles are slow or rate-limited
-  - Prefer the local tile server in Docker. If using public tiles, respect their usage policies and set a clear `TILE_USER_AGENT`.
+  - Public OSM tiles load straight from the browser, under OSM's tile usage policy. For heavy use, run the local
+    tile server in Docker and set `TILE_URL_TEMPLATE`, with a clear `TILE_USER_AGENT`.
 
 - Map does not render or markers missing
   - Check browser console for errors.
