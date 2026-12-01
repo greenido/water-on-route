@@ -311,7 +311,8 @@ The Express server exposes a few endpoints:
 - Admin credentials use timing-safe comparisons and are mandatory in production.
 - Raw database download is disabled unless `ENABLE_DB_DOWNLOAD=true`.
 - Upstream response sizes and tile coordinate ranges are bounded.
-- Third-party browser assets are pinned with Subresource Integrity hashes.
+- The map page loads no third-party scripts: Leaflet, togeojson and togpx are npm dependencies at exact
+  versions, served from `/vendor`. Only the admin page uses CDN assets, pinned with Subresource Integrity hashes.
 
 ### Privacy
 

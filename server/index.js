@@ -120,24 +120,24 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
+      // The page's libraries are served from here (/vendor). The admin page's
+      // CDN scripts carry the nonce, which allows them wherever they come from.
       scriptSrc: [
         "'self'",
-        (_req, res) => `'nonce-${res.locals.cspNonce}'`,
-        'https://cdn.jsdelivr.net',
-        'https://unpkg.com'
+        (_req, res) => `'nonce-${res.locals.cspNonce}'`
       ],
-      styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net', 'https://unpkg.com'],
+      // jsdelivr: the admin page's datatables stylesheet.
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
       imgSrc: [
         "'self'",
         'data:',
         'blob:',
-        'https://unpkg.com',
         'https://tile.openstreetmap.org',
         'https://*.tile.openstreetmap.org',
         'https://*.tile.opentopomap.org',
         'https://server.arcgisonline.com'
       ],
-      connectSrc: ["'self'", 'https://unpkg.com', 'https://cdn.jsdelivr.net'],
+      connectSrc: ["'self'"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
       upgradeInsecureRequests: IS_PRODUCTION ? [] : null
@@ -236,8 +236,23 @@ const STATIC_ASSETS = {
   '/styles.css': { file: '../styles.css', type: 'text/css' },
   // built by `npm run build:css`
   '/tailwind.css': { file: '../tailwind.css', type: 'text/css' },
-  '/test.html': { file: '../tests/test.html', type: 'text/html' }
+  '/test.html': { file: '../tests/test.html', type: 'text/html' },
+  // Third-party libraries, served from node_modules at the versions in
+  // package.json rather than from unpkg and jsdelivr: either CDN being down
+  // used to mean no map at all, and each was a DNS and TLS handshake more on a
+  // phone before anything drew.
+  '/vendor/leaflet/leaflet.js': { file: '../node_modules/leaflet/dist/leaflet.js', type: 'text/javascript' },
+  '/vendor/leaflet/leaflet.css': { file: '../node_modules/leaflet/dist/leaflet.css', type: 'text/css' },
+  '/vendor/togeojson.umd.js': { file: '../node_modules/@tmcw/togeojson/dist/togeojson.umd.js', type: 'text/javascript' },
+  '/vendor/togpx.js': { file: '../node_modules/togpx/togpx.js', type: 'text/javascript' }
 };
+
+// A missing library is a broken page, so refuse to start rather than serve it.
+for (const [route, { file }] of Object.entries(STATIC_ASSETS)) {
+  if (!fs.existsSync(path.join(__dirname, file))) {
+    throw new Error(`Static asset for ${route} is missing: ${file}. Run npm install.`);
+  }
+}
 
 for (const [route, { file, type }] of Object.entries(STATIC_ASSETS)) {
   app.get(route, (_req, res) => {
@@ -249,6 +264,11 @@ for (const [route, { file, type }] of Object.entries(STATIC_ASSETS)) {
     res.sendFile(path.join(__dirname, file));
   });
 }
+// leaflet.css loads its control and marker images relative to itself.
+app.use('/vendor/leaflet/images', express.static(path.join(__dirname, '../node_modules/leaflet/dist/images'), {
+  fallthrough: false,
+  index: false
+}));
 
 // Basic auth middleware for admin endpoints
 function requireBasicAuth(req, res, next) {

@@ -3,7 +3,7 @@
  * Purpose: Leaflet-based GPX/FIT viewer that finds near-route water points via Overpass
  *          and exports an enriched GPX with waypoints.
  *
- * Dependencies provided by HTML (globals), each pinned with an SRI hash:
+ * Dependencies provided by HTML (globals), served from /vendor at the versions in package.json:
  *   - Leaflet (L)
  *   - toGeoJSON
  *   - togpx
@@ -614,7 +614,7 @@ function renderRoute(geojson) {
 }
 
 /**
- * The GPX exporter, loaded by index.html with an SRI hash.
+ * The GPX exporter, loaded by index.html from /vendor.
  *
  * This used to fall back to injecting togpx 0.5.6 from jsdelivr and then to
  * importing it from esm.sh. Neither could ever run: index.html always defines
