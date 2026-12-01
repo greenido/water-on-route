@@ -48,5 +48,8 @@
   },
   "devDependencies": {
     "tailwindcss": "^3.4.17"
+  },
+  "overrides": {
+    "xmldom": "npm:@xmldom/xmldom@^0.9.12"
   }
 }
