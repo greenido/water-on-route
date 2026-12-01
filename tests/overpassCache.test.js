@@ -219,3 +219,15 @@ test('near-me answers never go to disk, as the privacy notes promise', () => {
   assert.equal(isPersistedKind('nearby'), false);
   for (const kind of ['water', 'coffee', 'refill']) assert.equal(isPersistedKind(kind), true);
 });
+
+test('disk cache stats count what is stored, and say null when the cache is off', async () => {
+  const cache = new OverpassDiskCache({ path: diskCachePath(), maxBytes: 1024, ttlMs: 1000 });
+  assert.deepEqual(await cache.stats(), { entries: 0, bytes: 0 });
+  await cache.set('a', Buffer.alloc(10), 'text/xml');
+  await cache.set('b', Buffer.alloc(30), 'text/xml');
+  assert.deepEqual(await cache.stats(), { entries: 2, bytes: 40 });
+  await cache.close();
+
+  const off = new OverpassDiskCache({ path: diskCachePath(), maxBytes: 0, ttlMs: 1000 });
+  assert.equal(await off.stats(), null);
+});

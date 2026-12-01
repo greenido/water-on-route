@@ -277,6 +277,21 @@ class OverpassDiskCache {
     if (!(await this.open())) return;
     await new Promise((resolve) => this.db.close(() => resolve()));
   }
+
+  /**
+   * What is on disk, for the admin page.
+   * @returns {Promise<{entries: number, bytes: number}|null>} null when the cache is off
+   */
+  async stats() {
+    if (!(await this.open())) return null;
+    try {
+      const [row] = await this.#all(`SELECT COUNT(*) AS entries, COALESCE(SUM(bytes), 0) AS bytes FROM overpass_cache`);
+      return { entries: row.entries, bytes: row.bytes };
+    } catch (err) {
+      console.warn('[overpassDiskCache] stats failed', err);
+      return null;
+    }
+  }
 }
 
 module.exports = { OverpassCache, OverpassDiskCache, cacheKey, isPersistedKind, KEY_PRECISION };

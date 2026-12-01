@@ -72,6 +72,7 @@ const { QUERY_KINDS, buildQueryForKind } = require('./overpassQuery');
 const { OverpassCache, OverpassDiskCache, cacheKey, isPersistedKind } = require('./overpassCache');
 const { DEFAULT_USER_AGENT, RESPONSE_TOO_LARGE, parseFallbackUrls, queryUpstreams } = require('./overpassUpstream');
 const { OverpassGate, GATE_BUSY } = require('./overpassGate');
+const { OverpassStats } = require('./overpassStats');
 const { enrichedGpxForRow } = require('./enrichedGpx');
 const { storeUpload, deleteSharedRoute } = require('./routeStorage');
 
@@ -224,6 +225,11 @@ app.get('/favicon.ico', (req, res) => {
 
 // Health
 app.get('/health', (_req, res) => res.json({ ok: true }));
+
+// Where Overpass answers come from and how long misses take, for /admin.
+// Registered ahead of the proxy route so it sees every response.
+const overpassStats = new OverpassStats();
+app.use('/api/overpass', overpassStats.middleware());
 
 // serve index.html from ../index.html
 app.get('/', (req, res) => {
@@ -608,6 +614,23 @@ app.get('/api/routes/all.zip', adminLimiter, requireBasicAuth, async (_req, res)
   }
 });
 
+// API: how the Overpass proxy and its caches are doing (protected)
+app.get('/api/admin/stats', adminLimiter, requireBasicAuth, async (_req, res) => {
+  try {
+    return res.json({
+      ok: true,
+      uptimeS: Math.round(process.uptime()),
+      overpass: overpassStats.snapshot(),
+      gate: overpassGate.stats(),
+      memoryCache: overpassCache.stats(),
+      diskCache: await overpassDiskCache.stats()
+    });
+  } catch (e) {
+    console.error('[GET /api/admin/stats] error', e);
+    return res.status(500).json({ error: 'Failed to read stats' });
+  }
+});
+
 // Admin page (protected)
 app.get('/admin', adminLimiter, requireBasicAuth, (req, res) => {
   const nonce = res.locals.cspNonce;
@@ -623,7 +646,7 @@ app.get('/admin', adminLimiter, requireBasicAuth, (req, res) => {
     <title>Routes Admin</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/simple-datatables@9.0.3/dist/style.css" integrity="sha384-xnK68E/OAsSGcbvbeWEOyhjix2K7rBxt8Eytj/Ow9zuPG7WwFGGqMPQ8SbexlsL0" crossorigin="anonymous">
     <script nonce="${nonce}" src="https://cdn.tailwindcss.com/3.4.17" integrity="sha384-igm5BeiBt36UU4gqwWS7imYmelpTsZlQ45FZf+XBn9MuJbn4nQr7yx1yFydocC/K" crossorigin="anonymous"></script>
-    <style nonce="${nonce}">body{background:#0f172a;color:#e2e8f0;font-family:system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, Apple Color Emoji, Segoe UI Emoji, Segoe UI Symbol} .wrap{max-width:1100px;margin:24px auto;padding:0 16px} .card{background:#0b1220;border:1px solid #1e293b;border-radius:12px;padding:16px} h1{font-size:18px;margin:0 0 12px} .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch} #routesTable{width:100%} #routesTable td.route-cell{max-width:340px;white-space:normal;word-break:break-word;overflow-wrap:anywhere} @media (max-width:720px){ #routesTable td.route-cell{max-width:220px} }</style>
+    <style nonce="${nonce}">body{background:#0f172a;color:#e2e8f0;font-family:system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, Apple Color Emoji, Segoe UI Emoji, Segoe UI Symbol} .wrap{max-width:1100px;margin:24px auto;padding:0 16px} .card{background:#0b1220;border:1px solid #1e293b;border-radius:12px;padding:16px} h1{font-size:18px;margin:0 0 12px} .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch} #routesTable{width:100%} #routesTable td.route-cell{max-width:340px;white-space:normal;word-break:break-word;overflow-wrap:anywhere} @media (max-width:720px){ #routesTable td.route-cell{max-width:220px} } #stats{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:0;font-size:14px} #stats dt{color:#64748b} #stats dd{margin:0;font-variant-numeric:tabular-nums}</style>
   </head>
   <body class="bg-slate-950 text-slate-100">
     <div class="wrap">
@@ -652,7 +675,45 @@ app.get('/admin', adminLimiter, requireBasicAuth, (req, res) => {
         </table>
         </div>
       </div>
+      <div class="card mt-3">
+        <h2 class="m-0 mb-2 text-sm font-semibold tracking-wide">Overpass and caches</h2>
+        <dl id="stats"></dl>
+      </div>
     </div>
+    <script nonce="${nonce}">
+      (async () => {
+        const dl = document.getElementById('stats');
+        const add = (label, value) => {
+          const dt = document.createElement('dt');
+          dt.textContent = label;
+          const dd = document.createElement('dd');
+          dd.textContent = value;
+          dl.append(dt, dd);
+        };
+        try {
+          const resp = await fetch('/api/admin/stats', { headers: { 'Accept': 'application/json' } });
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          const s = await resp.json();
+          const o = s.overpass;
+          const u = o.upstream;
+          const pct = (x) => (x == null ? '—' : Math.round(x * 100) + '%');
+          const sec = (ms) => (ms == null ? '—' : (ms / 1000).toFixed(1) + ' s');
+          const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
+          const squares = (n) => n + (n === 1 ? ' square' : ' squares');
+          const counts = (obj) => Object.entries(obj).map(([k, v]) => k + ' ' + v).join(', ') || '—';
+          add('Since', new Date(o.since).toLocaleString() + ' (' + Math.round(s.uptimeS / 3600) + ' h up)');
+          add('Requests', String(o.requests));
+          add('From cache', pct(o.cacheHitRate) + ' (' + counts(o.byCache) + ')');
+          add('Statuses', counts(o.byStatus));
+          add('Overpass wait', u.misses ? 'median ' + sec(u.p50Ms) + ', p95 ' + sec(u.p95Ms) + ', max ' + sec(u.maxMs) + ' over ' + u.misses + (u.misses === 1 ? ' miss' : ' misses') : 'no misses yet');
+          add('Queue now', s.gate.active + ' running, ' + s.gate.waiting + ' waiting; ' + s.gate.coalesced + ' shared, ' + s.gate.refused + ' refused');
+          add('Memory cache', squares(s.memoryCache.size) + ', ' + mb(s.memoryCache.bytes));
+          add('Disk cache', s.diskCache ? squares(s.diskCache.entries) + ', ' + mb(s.diskCache.bytes) : 'off');
+        } catch (e) {
+          add('Stats', 'unavailable: ' + (e && e.message || e));
+        }
+      })();
+    </script>
     <script nonce="${nonce}" src="https://cdn.jsdelivr.net/npm/simple-datatables@9.0.3/dist/umd/simple-datatables.js" integrity="sha384-qknKzrIWsL9I5CVZxbBKS2IOVnXBRjl0gucgQ7xGPQLH6yN7agkTKPtOyGg2ujCl" crossorigin="anonymous" defer></script>
     <script nonce="${nonce}">
       document.addEventListener('DOMContentLoaded', async () => {
