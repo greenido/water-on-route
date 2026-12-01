@@ -25,31 +25,26 @@ test('water query covers every potable tag across node, way and relation', () =>
     '["natural"="spring"]',
     '["man_made"="water_tap"]',
     '["amenity"="water_point"]',
-    '["amenity"="fountain"]["drinking_water"~"^(yes|compatible)$"]',
-    '["man_made"="water_well"]["drinking_water"~"^(yes|compatible)$"]',
+    // Also what admits a fountain or a well marked drinkable.
     '["drinking_water"~"^(yes|compatible)$"]'
   ];
-  for (const type of ['node', 'way', 'relation']) {
-    for (const selector of selectors) {
-      assert.ok(query.includes(`${type}${selector}`), `missing ${type}${selector}`);
-    }
+  for (const selector of selectors) {
+    assert.ok(query.includes(`nwr${selector}`), `missing nwr${selector}`);
   }
-  assert.equal(query.match(/\(37,-122\.4,37\.4,-122\)/g).length, 21);
+  assert.equal(query.match(/\(37,-122\.4,37\.4,-122\)/g).length, selectors.length);
 });
 
 test('water query does not accept unmarked fountains or wells', () => {
   const query = buildOverpassWaterQuery(BBOX);
-  assert.ok(!/node\["amenity"="fountain"\]\(/.test(query));
-  assert.ok(!/node\["man_made"="water_well"\]\(/.test(query));
+  assert.ok(!query.includes('"amenity"="fountain"'));
+  assert.ok(!query.includes('"man_made"="water_well"'));
 });
 
 test('coffee query covers cafes, coffee shops and coffee-cuisine restaurants', () => {
   const query = buildOverpassCoffeeQuery(BBOX);
-  for (const type of ['node', 'way', 'relation']) {
-    assert.ok(query.includes(`${type}["amenity"="cafe"]`));
-    assert.ok(query.includes(`${type}["shop"="coffee"]`));
-    assert.ok(query.includes(`${type}["amenity"="restaurant"]["cuisine"~"coffee|cafe|coffee_shop|espresso", i]`));
-  }
+  assert.ok(query.includes('nwr["amenity"="cafe"]'));
+  assert.ok(query.includes('nwr["shop"="coffee"]'));
+  assert.ok(query.includes('nwr["amenity"="restaurant"]["cuisine"~"coffee|cafe|coffee_shop|espresso", i]'));
 });
 
 test('every query asks for centers so ways and relations are placeable', () => {
@@ -87,10 +82,8 @@ test('refill query asks for the stops a rider actually uses', () => {
     '["amenity"="grave_yard"]',
     '["landuse"="cemetery"]'
   ];
-  for (const type of ['node', 'way', 'relation']) {
-    for (const selector of expected) {
-      assert.ok(query.includes(`${type}${selector}`), `missing ${type}${selector}`);
-    }
+  for (const selector of expected) {
+    assert.ok(query.includes(`nwr${selector}`), `missing nwr${selector}`);
   }
   assert.ok(query.includes('out body center qt;'), 'ways and relations need centers to be placeable');
 });
@@ -112,16 +105,14 @@ test('nearby query covers water, coffee, shops and fuel in one request', () => {
   const expected = [
     '["amenity"="drinking_water"]',
     '["man_made"="water_tap"]',
-    '["amenity"="fountain"]["drinking_water"~"^(yes|compatible)$"]',
+    '["drinking_water"~"^(yes|compatible)$"]',
     '["amenity"="cafe"]',
     '["shop"="coffee"]',
     '["shop"="convenience"]',
     '["amenity"="fuel"]'
   ];
-  for (const type of ['node', 'way', 'relation']) {
-    for (const selector of expected) {
-      assert.ok(query.includes(`${type}${selector}`), `missing ${type}${selector}`);
-    }
+  for (const selector of expected) {
+    assert.ok(query.includes(`nwr${selector}`), `missing nwr${selector}`);
   }
   assert.ok(query.includes('(37,-122.4,37.4,-122)'));
   assert.ok(query.includes('out body center qt;'), 'cafes mapped as buildings need centers');
@@ -132,5 +123,5 @@ test('nearby query leaves out the refill stops that bury a town list', () => {
   const query = buildOverpassNearbyQuery(BBOX);
   assert.ok(!query.includes('"amenity"="toilets"'));
   assert.ok(!query.includes('cemetery'));
-  assert.ok(!/node\["amenity"="fountain"\]\(/.test(query), 'decorative fountains are not water');
+  assert.ok(!query.includes('"amenity"="fountain"'), 'decorative fountains are not water');
 });

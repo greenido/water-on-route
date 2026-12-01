@@ -14,63 +14,29 @@ const QUERY_KINDS = Object.freeze(['water', 'coffee', 'refill', 'nearby']);
 const COFFEE_CUISINE_RE = 'coffee|cafe|coffee_shop|espresso';
 
 /**
- * Expand a tag selector across node/way/relation for one bbox.
- * @param {string[]} selectors e.g. ['["amenity"="cafe"]']
- * @param {string} bboxPart "south,west,north,east"
- */
-function forEachElementType(selectors, bboxPart) {
-  const lines = [];
-  for (const type of ['node', 'way', 'relation']) {
-    for (const selector of selectors) {
-      lines.push(`      ${type}${selector}(${bboxPart});`);
-    }
-  }
-  return lines.join('\n');
-}
-
-/** Overpass wants (south,west,north,east); swapping silently returns nothing. */
-function bboxPart(b) {
-  return `${b.minlat},${b.minlon},${b.maxlat},${b.maxlon}`;
-}
-
-/**
  * Potable water: classic OSM tags plus park fountains, taps and wells.
- * drinking_water=no is filtered client-side by isPotableWaterTags.
+ *
+ * The last selector is what admits a fountain or a well: one tagged
+ * drinking_water=yes|compatible matches it whatever else it is, so separate
+ * fountain and well lines would only ask the same question twice. A bare
+ * fountain or well matches nothing here, which is the point: most are
+ * decorative or not fit to drink. drinking_water=no is filtered client-side by
+ * isPotableWaterTags.
  */
-function buildOverpassWaterQuery(b) {
-  const selectors = [
-    '["amenity"="drinking_water"]',
-    '["natural"="spring"]',
-    '["man_made"="water_tap"]',
-    '["amenity"="water_point"]',
-    '["amenity"="fountain"]["drinking_water"~"^(yes|compatible)$"]',
-    '["man_made"="water_well"]["drinking_water"~"^(yes|compatible)$"]',
-    '["drinking_water"~"^(yes|compatible)$"]'
-  ];
-  return `
-    [out:json][timeout:25];
-    (
-${forEachElementType(selectors, bboxPart(b))}
-    );
-    out body center qt;
-  `;
-}
+const WATER_SELECTORS = Object.freeze([
+  '["amenity"="drinking_water"]',
+  '["natural"="spring"]',
+  '["man_made"="water_tap"]',
+  '["amenity"="water_point"]',
+  '["drinking_water"~"^(yes|compatible)$"]'
+]);
 
 /** Cafes, coffee shops, and restaurants tagged with a coffee cuisine. */
-function buildOverpassCoffeeQuery(b) {
-  const selectors = [
-    '["amenity"="cafe"]',
-    '["shop"="coffee"]',
-    `["amenity"="restaurant"]["cuisine"~"${COFFEE_CUISINE_RE}", i]`
-  ];
-  return `
-    [out:json][timeout:25];
-    (
-${forEachElementType(selectors, bboxPart(b))}
-    );
-    out body center qt;
-  `;
-}
+const COFFEE_SELECTORS = Object.freeze([
+  '["amenity"="cafe"]',
+  '["shop"="coffee"]',
+  `["amenity"="restaurant"]["cuisine"~"${COFFEE_CUISINE_RE}", i]`
+]);
 
 /**
  * Places a rider can top up bottles that are not tagged as drinking water.
@@ -84,27 +50,26 @@ ${forEachElementType(selectors, bboxPart(b))}
  * Cafes are deliberately absent: the coffee search already covers hospitality,
  * and duplicating it here would put the same pins on two layers.
  */
-function buildOverpassRefillQuery(b) {
-  const selectors = [
-    '["amenity"="fuel"]',
-    '["shop"~"^(convenience|supermarket)$"]',
-    '["amenity"="toilets"]',
-    '["tourism"~"^(camp_site|picnic_site|wilderness_hut|alpine_hut)$"]',
-    // A tap by the gate is standard in much of Europe and often the only
-    // water for miles.
-    '["amenity"="grave_yard"]',
-    '["landuse"="cemetery"]',
-    '["amenity"="water_point"]',
-    '["waterway"="water_point"]'
-  ];
-  return `
-    [out:json][timeout:25];
-    (
-${forEachElementType(selectors, bboxPart(b))}
-    );
-    out body center qt;
-  `;
-}
+const REFILL_SELECTORS = Object.freeze([
+  '["amenity"="fuel"]',
+  '["shop"~"^(convenience|supermarket)$"]',
+  '["amenity"="toilets"]',
+  '["tourism"~"^(camp_site|picnic_site|wilderness_hut|alpine_hut)$"]',
+  // A tap by the gate is standard in much of Europe and often the only
+  // water for miles.
+  '["amenity"="grave_yard"]',
+  '["landuse"="cemetery"]',
+  '["amenity"="water_point"]',
+  '["waterway"="water_point"]'
+]);
+
+/*
+ * The three route kinds stay separate queries on purpose. One query per square
+ * for all three was tried: on a 0.5° square over Paris water alone was 0.7 MB
+ * in 18 s and refill 4 MB in 21 s, but together they ran past Overpass's 25 s
+ * limit, so the square had to be split, and the water search everyone runs
+ * would have waited on refill and coffee data most riders never ask for.
+ */
 
 /**
  * Everything worth riding to from where you stand: potable water, coffee,
@@ -117,27 +82,40 @@ ${forEachElementType(selectors, bboxPart(b))}
  * cheap. Toilets, campsites and cemeteries from the refill query are left out
  * on purpose: in town they bury the list, and the route search still has them.
  */
-function buildOverpassNearbyQuery(b) {
-  const selectors = [
-    '["amenity"="drinking_water"]',
-    '["natural"="spring"]',
-    '["man_made"="water_tap"]',
-    '["amenity"="water_point"]',
-    '["amenity"="fountain"]["drinking_water"~"^(yes|compatible)$"]',
-    '["drinking_water"~"^(yes|compatible)$"]',
-    '["amenity"="cafe"]',
-    '["shop"="coffee"]',
-    '["shop"="convenience"]',
-    '["amenity"="fuel"]'
-  ];
+const NEARBY_SELECTORS = Object.freeze([
+  ...WATER_SELECTORS,
+  '["amenity"="cafe"]',
+  '["shop"="coffee"]',
+  '["shop"="convenience"]',
+  '["amenity"="fuel"]'
+]);
+
+/** Overpass wants (south,west,north,east); swapping silently returns nothing. */
+function bboxPart(b) {
+  return `${b.minlat},${b.minlon},${b.maxlat},${b.maxlon}`;
+}
+
+/**
+ * One union over the bbox. nwr covers nodes, ways and relations in one line,
+ * and `out center` gives ways and relations a point to put on the map.
+ *
+ * @param {readonly string[]} selectors e.g. ['["amenity"="cafe"]']
+ */
+function unionQuery(selectors, b) {
+  const box = bboxPart(b);
   return `
     [out:json][timeout:25];
     (
-${forEachElementType(selectors, bboxPart(b))}
+${selectors.map((selector) => `      nwr${selector}(${box});`).join('\n')}
     );
     out body center qt;
   `;
 }
+
+const buildOverpassWaterQuery = (b) => unionQuery(WATER_SELECTORS, b);
+const buildOverpassCoffeeQuery = (b) => unionQuery(COFFEE_SELECTORS, b);
+const buildOverpassRefillQuery = (b) => unionQuery(REFILL_SELECTORS, b);
+const buildOverpassNearbyQuery = (b) => unionQuery(NEARBY_SELECTORS, b);
 
 const BUILDERS = Object.freeze({
   water: buildOverpassWaterQuery,
