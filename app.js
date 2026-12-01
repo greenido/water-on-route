@@ -236,26 +236,31 @@ map.on('zoomend', () => {
 });
 
 // Center on user's current location at startup
+/**
+ * Only if they already let this site see their location (by using "Find water
+ * near me", say).
+ *
+ * This used to ask on every page load, before the rider had done anything, so
+ * the first thing a new visitor met was a permission prompt for a reason the
+ * page had not given. Now the prompt only comes from "Find water near me",
+ * which says what it is for. Everyone else starts on the world view.
+ */
 function centerMapOnUser() {
-  try {
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const { latitude, longitude } = pos.coords;
-          map.setView([latitude, longitude], 13);
-        },
-        () => {
-          // fallback view
-          map.setView([20, 0], 2);
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
-      );
-    } else {
-      map.setView([20, 0], 2);
-    }
-  } catch (_) {
-    map.setView([20, 0], 2);
-  }
+  const worldView = () => map.setView([20, 0], 2);
+  worldView();
+  if (!('geolocation' in navigator) || !navigator.permissions?.query) return;
+  navigator.permissions.query({ name: 'geolocation' }).then((permission) => {
+    if (permission.state !== 'granted') return;
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        // A route or a near-me search that got there first decides the view.
+        if (routeLayer || nearby.origin) return;
+        map.setView([coords.latitude, coords.longitude], 13);
+      },
+      () => {},
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 5 * 60 * 1000 }
+    );
+  }, () => {});
 }
 centerMapOnUser();
 
