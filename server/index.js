@@ -140,7 +140,12 @@ app.use(helmet({
   strictTransportSecurity: IS_PRODUCTION
 }));
 app.use(express.urlencoded({ extended: false, limit: '128kb' }));
-app.use(express.json({ limit: '24mb' }));
+// Bodies are parsed per route, after the rate limit and origin check, so a
+// request that is going to be refused is never read. Only a route upload needs
+// megabytes; an Overpass request is a bbox and a word.
+const ROUTE_UPLOAD_BODY_LIMIT = '24mb';
+const routeUploadJson = express.json({ limit: ROUTE_UPLOAD_BODY_LIMIT });
+const smallJson = express.json({ limit: '16kb' });
 
 const limiterDefaults = {
   windowMs: 15 * 60 * 1000,
@@ -292,7 +297,7 @@ async function purgeExpired() {
 
 // API: Save a route (raw GPX plus summary), or with share: true get a link to it
 // body: { filename, gpxText, bbox, routeKm, waypointsCount, waterPoints, share }
-app.post('/api/routes', uploadLimiter, requireSameOriginStrict, async (req, res) => {
+app.post('/api/routes', uploadLimiter, requireSameOriginStrict, routeUploadJson, async (req, res) => {
   try {
     const validation = validateRoutePayload(req.body);
     if (!validation.ok) {
@@ -780,7 +785,7 @@ overpassDiskCache.open();
 
 // Overpass proxy. Takes { bbox, kind } and builds the query here; it never
 // forwards client-supplied query text (see server/overpassQuery.js).
-app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, async (req, res) => {
+app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, async (req, res) => {
   const kind = String(req.body?.kind || 'water');
   if (!QUERY_KINDS.includes(kind)) {
     return res.status(400).json({ error: `kind must be one of: ${QUERY_KINDS.join(', ')}` });
@@ -880,7 +885,7 @@ app.get('/tiles/:z/:x/:y.png', tileLimiter, async (req, res) => {
 
 app.use((err, _req, res, next) => {
   if (err && (err.type === 'entity.too.large' || err.status === 413)) {
-    return res.status(413).json({ error: 'Request body exceeds the 24 MB limit' });
+    return res.status(413).json({ error: 'Request body is too large' });
   }
   if (err) {
     console.error('[express] unhandled request error', err);
