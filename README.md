@@ -268,6 +268,9 @@ The Express server exposes a few endpoints:
     query text is never forwarded, so the endpoint cannot be used as an open relay
   - Same-origin requests only; a bbox spanning more than 12° on a side is rejected
     with `400`, which the client treats as a signal to split and retry
+  - Overpass is asked for JSON. Successful answers are gzipped once and kept that way: in the caches, and on the
+    wire to any client that accepts gzip (others get them unpacked). Everything else the server sends is
+    compressed on the fly
   - Successful responses are cached in memory (LRU, bounded by count, bytes and age). Route kinds
     are also cached on disk, so they survive a restart; `nearby` never is. The reply carries `X-Cache: HIT`,
     `DISK`, `MISS`, or `STALE` when Overpass failed and an older answer from disk stood in

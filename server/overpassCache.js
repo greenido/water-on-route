@@ -20,7 +20,7 @@ const KEY_PRECISION = 4;
  * the old entries unread until they age out, instead of handing a client
  * something it cannot parse.
  */
-const BODY_FORMAT = 'json';
+const BODY_FORMAT = 'json.gz';
 
 function roundKeyPart(value) {
   return Number(value).toFixed(KEY_PRECISION);
