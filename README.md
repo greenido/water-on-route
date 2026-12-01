@@ -57,21 +57,33 @@ ADMIN_USER=your-user ADMIN_PASS='replace-with-a-long-random-password' npm start
 Admin endpoints are disabled when credentials are absent in development, and
 the server refuses to start without them in production.
 
-This uses the default upstreams in `server/index.js`:
+This uses the public services:
 
-- Overpass: `https://overpass-api.de/api/interpreter`
-- Tiles: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`
+- Overpass: `https://overpass-api.de/api/interpreter` through the server's proxy, with the maps.mail.ru mirror
+  as a fallback
+- Tiles: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`, loaded by the browser directly
 
 Please respect the public usage policies when testing this option.
 
-### Option B: Run local Overpass and local tile server via Docker (recommended)
+### Option B: Run your own Overpass and tile server
+
+For heavy experimenting, run Overpass and a raster tile server locally and point the app at them. The repo
+no longer ships a compose file; these are the containers it used to define:
 
 ```bash
-docker compose up -d
+docker run -d --name overpass -p 127.0.0.1:12345:80 -v overpass-db:/db \
+  -e OVERPASS_MODE=init -e OVERPASS_DIFFS=yes -e OVERPASS_META=yes \
+  -e OVERPASS_PLANET_URL=https://download.geofabrik.de/north-america/us/california-latest.osm.pbf \
+  wimmel/overpass:latest
 
-# In a separate shell
+docker run -d --name tileserver -p 127.0.0.1:8080:8080 -v tiles-data:/data \
+  maptiler/tileserver-gl:latest --raster --port 8080
+```
+
+```bash
 npm install
 OVERPASS_URL=http://localhost:12345/api/interpreter \
+OVERPASS_FALLBACK_URLS= \
 TILE_URL_TEMPLATE=http://localhost:8080/data/v3/{z}/{x}/{y}.png \
 npm start
 
@@ -80,8 +92,9 @@ npm start
 
 Notes:
 
-- The first Overpass initialization and import can take a long time for large extracts.
-- `docker-compose.yml` defaults to a California extract via Geofabrik; change `OVERPASS_PLANET_URL` to a different region or the full planet as needed.
+- The first Overpass import can take hours for a large extract. Change `OVERPASS_PLANET_URL` to another
+  Geofabrik region, or the full planet.
+- An empty `OVERPASS_FALLBACK_URLS` keeps queries on your own Overpass instead of falling back to a public mirror.
 
 ---
 
@@ -118,9 +131,9 @@ Notes:
     OpenStreetMap's tiles directly
   - Adds timeouts and simple headers; avoids browser CORS issues
 
-- Optional Services (`docker-compose.yml`)
-  - `overpass`: Local Overpass API backed by a persistent volume
-  - `tiles`: Local raster tiles via `maptiler/tileserver-gl`
+- Optional local services (see Option B)
+  - Your own Overpass API, set with `OVERPASS_URL`
+  - Your own raster tile server, set with `TILE_URL_TEMPLATE`
 
 ---
 
@@ -128,17 +141,27 @@ Notes:
 
 ```text
 water-on-route/
-├─ index.html          # UI and client config (window.WOR_CONFIG)
-├─ app.js              # Map, GPX handling, Overpass querying, GPX export
-├─ osmApi.mjs          # Small OSM/Overpass utilities with adaptive splitting
-├─ styles.css          # Basic styles
-├─ routes/
-│  └─ losAltos-MorganHill.gpx  # Example route
+├─ index.html              # The page; loads /config.js, /vendor libraries and app.js
+├─ app.js                  # Map, route loading, searches, summary, export, near me
+├─ osmApi.mjs              # Overpass client: grid-square fetching, splitting, retries, tag rules
+├─ geo.mjs                 # Route geometry: distances, route index, grid squares, dry stretch
+├─ fitToGeoJSON.mjs        # Garmin FIT to GeoJSON
+├─ styles.css, tailwind.css (built from tailwind.input.css), favicon.svg
+├─ routes/                 # Example route
+├─ scripts/
+│  └─ reclaim-enriched.js  # npm run db:reclaim
 ├─ server/
-│  └─ index.js         # Express server + Overpass/tile proxy
-│  └─ db.js            # SQLite init and helpers
-├─ docker-compose.yml  # Local Overpass + tile server stack
-├─ README-local.md     # Local quick notes
+│  ├─ index.js             # Express app: static files, proxies, routes API, admin
+│  ├─ overpassQuery.js     # Overpass QL, built server-side from a bbox and a kind
+│  ├─ overpassUpstream.js  # Primary and fallback Overpass servers
+│  ├─ overpassGate.js      # Server-wide cap on Overpass queries, shared identical requests
+│  ├─ overpassCache.js     # Memory and disk caches for Overpass answers
+│  ├─ overpassStats.js     # Cache and timing counters for /admin
+│  ├─ db.js, routeStorage.js, enrichedGpx.js, pagination.js  # Saved and shared routes
+│  └─ security.js          # Validation, origin checks, IP coarsening
+├─ tests/                  # node --test suite
+├─ .github/workflows/ci.yml
+├─ Dockerfile, fly.toml
 └─ package.json
 ```
 
@@ -148,8 +171,8 @@ water-on-route/
 
 ### Prerequisites
 
-- Node.js 20+
-- Docker (if you want a local Overpass and tile server)
+- Node.js 22.19 or newer (`engines` in `package.json`; undici needs it). The Docker image and CI use Node 24
+- Docker, only for a local Overpass or tile server
 
 ### Install and start
 
@@ -243,7 +266,8 @@ window.WOR_CONFIG = Object.freeze({
 
 1. Open `http://localhost:3000`.
 2. Click “Select GPX / FIT” or drag-and-drop a `.gpx` or `.fit` file.
-3. The route is parsed and displayed. The app computes the route bbox and queries Overpass for nearby water points.
+3. The route is parsed and displayed. The app works out which grid squares the route passes through and asks
+   Overpass about each, drawing water points as each square comes back.
 4. Water markers are added to the map. Hover/tap to see basic details.
 5. Click “Download enriched GPX” to save a new `.gpx` that includes the water waypoints along with your original track(s). FIT uploads are converted to the same enriched GPX download.
 
@@ -298,7 +322,11 @@ The Express server exposes a few endpoints:
 - `GET /api/routes` – List saved routes (protected)
   - Basic Auth required (see below)
   - Returns: `{ ok: true, routes: [...] }`
-- `GET /admin` – Admin UI: sortable/filterable table of routes (protected)
+- `GET /admin` – Admin UI: sortable/filterable table of routes, and how the Overpass proxy is doing (protected)
+- `GET /api/admin/stats` – The numbers behind that panel (protected): Overpass answers by source
+  (`X-Cache`) and status, the cache hit rate, how long misses waited (median, p95, max over the last 500),
+  the query queue, and the size of both caches. Counted in memory since the last restart; no boxes,
+  kinds or addresses are recorded
 
 ### Security controls
 
@@ -338,28 +366,6 @@ The Express server exposes a few endpoints:
   on disk for up to a month (fresh for a few days, then only as a stand-in when OpenStreetMap's servers
   are down). Nothing ties a square to a person or a route, and turning off "Save my
   route" does not change this.
-
----
-
-## Docker services
-
-`docker-compose.yml` defines two services and persistent volumes:
-
-- `overpass` (port `12345` → container `80`)
-  - Env vars:
-    - `OVERPASS_MODE=init`
-    - `OVERPASS_PLANET_URL=https://download.geofabrik.de/north-america/us/california-latest.osm.pbf`
-    - `OVERPASS_DIFFS=yes`
-    - `OVERPASS_META=yes`
-  - Volume: `overpass-db:/db`
-  - First import can take hours for large regions
-
-- `tiles` (port `8080`)
-  - Image: `maptiler/tileserver-gl:latest`
-  - Command: `--raster --port 8080`
-  - Volume: `tiles-data:/data`
-
-You can change `OVERPASS_PLANET_URL` to target a different region or the entire planet.
 
 ---
 
@@ -418,7 +424,9 @@ Modern Chromium, Firefox, and Safari. The app relies on ES modules and the Fetch
 
 - `npm start` – Start the Express proxy and serve the app on `http://localhost:3000`
 - `npm run dev` – Start with Node's built-in watch mode
-- `npm test` – Run the test suite
+- `npm test` – Run the test suite. CI (`.github/workflows/ci.yml`) runs it on every pull request and push to
+  `master`, along with `npm audit --omit=dev --audit-level=high`
+- `npm run build:css` – Rebuild `tailwind.css` after changing classes in the markup
 - `npm run db:reclaim` – Report the space held by stored enriched GPX copies;
   pass `-- --apply` to clear the regenerable ones and compact the database
 
@@ -426,7 +434,8 @@ Modern Chromium, Firefox, and Safari. The app relies on ES modules and the Fetch
 
 ## License
 
-No license file is included. If you plan to publish or distribute this project, add a license (for example MIT) or clarify the terms of use.
+`package.json` declares the MIT license, but the repository has no `LICENSE` file with its text yet. Add one
+before distributing the project.
 
 ---
 
