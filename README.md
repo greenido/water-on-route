@@ -147,6 +147,8 @@ water-on-route/
 ├─ geo.mjs                 # Route geometry: distances, route index, grid squares, dry stretch
 ├─ fitToGeoJSON.mjs        # Garmin FIT to GeoJSON
 ├─ styles.css, tailwind.css (built from tailwind.input.css), favicon.svg
+├─ manifest.webmanifest    # Add to home screen: name, icons, "Near me" shortcut
+├─ icons/                  # PNG app icons, rendered from favicon.svg and icon-maskable.svg
 ├─ routes/                 # Example route
 ├─ scripts/
 │  └─ reclaim-enriched.js  # npm run db:reclaim
