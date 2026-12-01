@@ -184,6 +184,12 @@ If you leave variables unset, sane defaults will be used:
   `60000`). The browser waits 65 s, so keep this below that
 - `OVERPASS_ATTEMPT_TIMEOUT_MS`: how long any upstream but the last may take before the next is
   asked (default `25000`)
+- `OVERPASS_MAX_CONCURRENT`: upstream Overpass queries in flight at once, across all riders (default `2`).
+  Overpass gives each IP address a couple of slots and every rider shares the server's, so this is
+  server-wide. Identical requests share one query, and time spent waiting counts against
+  `OVERPASS_TIMEOUT_MS`
+- `OVERPASS_MAX_QUEUE`: queries allowed to wait for a slot (default `100`); past it the proxy answers `503`,
+  which the browser retries
 - `OVERPASS_USER_AGENT`: sent to every Overpass upstream (default
   `water-on-route/1.0 (+https://github.com/greenido/water-on-route)`). overpass-api.de answers
   generic agents such as `node` or `curl` with `406 Not Acceptable`

@@ -67,6 +67,7 @@ const {
 const { QUERY_KINDS, buildQueryForKind } = require('./overpassQuery');
 const { OverpassCache, OverpassDiskCache, cacheKey, isPersistedKind } = require('./overpassCache');
 const { DEFAULT_USER_AGENT, RESPONSE_TOO_LARGE, parseFallbackUrls, queryUpstreams } = require('./overpassUpstream');
+const { OverpassGate, GATE_BUSY } = require('./overpassGate');
 const { enrichedGpxForRow } = require('./enrichedGpx');
 const { storeUpload, deleteSharedRoute } = require('./routeStorage');
 
@@ -783,6 +784,13 @@ const overpassDiskCache = new OverpassDiskCache({
 });
 overpassDiskCache.open();
 
+// Overpass gives each IP a couple of slots, and every rider shares this
+// server's IP, so the cap is server-wide (see server/overpassGate.js).
+const overpassGate = new OverpassGate({
+  maxConcurrent: positiveInteger(process.env.OVERPASS_MAX_CONCURRENT, 2, 1, 32),
+  maxQueue: positiveInteger(process.env.OVERPASS_MAX_QUEUE, 100, 0, 10000)
+});
+
 // Overpass proxy. Takes { bbox, kind } and builds the query here; it never
 // forwards client-supplied query text (see server/overpassQuery.js).
 app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, async (req, res) => {
@@ -813,31 +821,41 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
   }
 
   try {
-    const upstream = await queryUpstreams({
-      urls: OVERPASS_UPSTREAMS,
-      body: 'data=' + encodeURIComponent(buildQueryForKind(kind, validation.value)),
-      userAgent: OVERPASS_USER_AGENT,
-      attemptTimeoutMs: OVERPASS_ATTEMPT_TIMEOUT_MS,
-      totalTimeoutMs: OVERPASS_TIMEOUT_MS,
-      fetchImpl: fetch,
-      readBody: (response) => readUpstreamBody(response, OVERPASS_MAX_RESPONSE_BYTES),
-      log: (message) => console.warn(message)
+    // Identical requests share one upstream query, and the cache write happens
+    // once, in that query.
+    const upstream = await overpassGate.run(key, OVERPASS_TIMEOUT_MS, async (remainingMs) => {
+      const answer = await queryUpstreams({
+        urls: OVERPASS_UPSTREAMS,
+        body: 'data=' + encodeURIComponent(buildQueryForKind(kind, validation.value)),
+        userAgent: OVERPASS_USER_AGENT,
+        attemptTimeoutMs: OVERPASS_ATTEMPT_TIMEOUT_MS,
+        totalTimeoutMs: remainingMs,
+        fetchImpl: fetch,
+        readBody: (response) => readUpstreamBody(response, OVERPASS_MAX_RESPONSE_BYTES),
+        log: (message) => console.warn(message)
+      });
+      // Only successful bodies are worth keeping; an error page cached for six
+      // hours would be far worse than re-asking.
+      if (answer.ok) {
+        const ct = answer.contentType || 'text/xml; charset=utf-8';
+        overpassCache.set(key, answer.body, ct);
+        if (isPersistedKind(kind)) overpassDiskCache.set(key, answer.body, ct);
+      }
+      return answer;
     });
-    const ct = upstream.contentType || 'text/xml; charset=utf-8';
-    // Only successful bodies are worth keeping; an error page cached for six
-    // hours would be far worse than re-asking.
-    if (upstream.ok) {
-      overpassCache.set(key, upstream.body, ct);
-      if (isPersistedKind(kind)) overpassDiskCache.set(key, upstream.body, ct);
-    }
     res.status(upstream.status);
-    res.setHeader('Content-Type', ct);
+    res.setHeader('Content-Type', upstream.contentType || 'text/xml; charset=utf-8');
     res.setHeader('X-Cache', 'MISS');
     return res.send(upstream.body);
   } catch (err) {
-    // A 413 tells the client to ask for a smaller box; a 502 would not.
-    const status = err.code === RESPONSE_TOO_LARGE ? 413 : err.name === 'AbortError' ? 504 : 502;
-    console.error('[POST /api/overpass] error', err);
+    // A 413 tells the client to ask for a smaller box; a 502 would not. A busy
+    // gate is a 503, which the client waits out and asks again.
+    const status = err.code === RESPONSE_TOO_LARGE ? 413
+      : err.code === GATE_BUSY ? 503
+      : err.name === 'AbortError' ? 504
+      : 502;
+    if (err.code === GATE_BUSY) console.warn('[POST /api/overpass]', err.message, overpassGate.stats());
+    else console.error('[POST /api/overpass] error', err);
     return res.status(status).send('Proxy error');
   }
 });
