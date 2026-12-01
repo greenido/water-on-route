@@ -214,6 +214,9 @@ If you leave variables unset, sane defaults will be used:
   next to the routes database). Safe to delete at any time
 - `OVERPASS_DISK_CACHE_MAX_BYTES` / `OVERPASS_DISK_CACHE_TTL_MS`: its bounds (default 128 MB / 3 days);
   `0` bytes turns it off
+- `OVERPASS_DISK_CACHE_STALE_MS`: how long an answer past its TTL is kept anyway (default 30 days). Past the TTL
+  the proxy asks Overpass again, but if Overpass is busy or down it serves the older answer with `X-Cache: STALE`
+  and an `Age` header instead of an error
 - `DEBUG_DB`: per-operation SQLite tracing (default `false`)
 
 Copy `.env.example` to `.env` for the complete configuration template. Never
@@ -263,7 +266,7 @@ The Express server exposes a few endpoints:
     with `400`, which the client treats as a signal to split and retry
   - Successful responses are cached in memory (LRU, bounded by count, bytes and age). Route kinds
     are also cached on disk, so they survive a restart; `nearby` never is. The reply carries `X-Cache: HIT`,
-    `DISK` or `MISS`
+    `DISK`, `MISS`, or `STALE` when Overpass failed and an older answer from disk stood in
   - A 200 whose body is an Overpass runtime error, or is not OSM data at all, moves on to the next upstream and is
     never cached. An answer over the size limit, or a runtime error from every upstream, comes back as `413`, which
     the client treats as a signal to split. A busy upstream comes back as its own status, which the client retries
@@ -323,7 +326,8 @@ The Express server exposes a few endpoints:
 - The city lookup that sends addresses to `ipapi.co` is opt-in via
   `ENABLE_GEOIP=true`. It is off by default.
 - A route search asks about fixed map squares about 50 km across, and the server keeps the answers
-  on disk for a few days. Nothing ties a square to a person or a route, and turning off "Save my
+  on disk for up to a month (fresh for a few days, then only as a stand-in when OpenStreetMap's servers
+  are down). Nothing ties a square to a person or a route, and turning off "Save my
   route" does not change this.
 
 ---

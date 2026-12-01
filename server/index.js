@@ -780,7 +780,9 @@ const overpassCache = new OverpassCache({
 const overpassDiskCache = new OverpassDiskCache({
   path: process.env.OVERPASS_CACHE_DB_PATH || path.join(path.dirname(DB_PATH), 'overpass-cache.sqlite3'),
   maxBytes: positiveInteger(process.env.OVERPASS_DISK_CACHE_MAX_BYTES, 128 * 1024 * 1024, 0, 16 * 1024 * 1024 * 1024),
-  ttlMs: positiveInteger(process.env.OVERPASS_DISK_CACHE_TTL_MS, 3 * 24 * 60 * 60 * 1000, 0, 30 * 24 * 60 * 60 * 1000)
+  ttlMs: positiveInteger(process.env.OVERPASS_DISK_CACHE_TTL_MS, 3 * 24 * 60 * 60 * 1000, 0, 30 * 24 * 60 * 60 * 1000),
+  // Kept past freshness for when Overpass cannot answer (see sendStaleOverpass).
+  staleMs: positiveInteger(process.env.OVERPASS_DISK_CACHE_STALE_MS, 30 * 24 * 60 * 60 * 1000, 0, 365 * 24 * 60 * 60 * 1000)
 });
 overpassDiskCache.open();
 
@@ -790,6 +792,34 @@ const overpassGate = new OverpassGate({
   maxConcurrent: positiveInteger(process.env.OVERPASS_MAX_CONCURRENT, 2, 1, 32),
   maxQueue: positiveInteger(process.env.OVERPASS_MAX_QUEUE, 100, 0, 10000)
 });
+
+/**
+ * When Overpass cannot answer, an older answer for the same square beats an
+ * error: fountains do not move in a week, and an error leaves a hole in the
+ * route that reads as "no water here". Only for answers a smaller box cannot
+ * fix (busy, down, timed out), and only route kinds, which are the ones kept
+ * on disk.
+ *
+ * @returns {Promise<boolean>} whether a stale answer was sent
+ */
+async function sendStaleOverpass(res, kind, key, reason) {
+  if (!isPersistedKind(kind)) return false;
+  const stale = await overpassDiskCache.getStale(key);
+  if (!stale) return false;
+  console.warn('[POST /api/overpass] upstream failed, serving a stale answer', {
+    key,
+    ageHours: Math.round(stale.ageMs / 3600000),
+    reason
+  });
+  res.setHeader('Content-Type', stale.contentType);
+  res.setHeader('X-Cache', 'STALE');
+  res.setHeader('Age', String(Math.round(stale.ageMs / 1000)));
+  res.send(stale.body);
+  return true;
+}
+
+/** 400 and 413 mean the box is too big, which the client fixes by splitting. */
+const isUpstreamFailure = (status) => status === 429 || status >= 500;
 
 // Overpass proxy. Takes { bbox, kind } and builds the query here; it never
 // forwards client-supplied query text (see server/overpassQuery.js).
@@ -843,6 +873,7 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
       }
       return answer;
     });
+    if (isUpstreamFailure(upstream.status) && await sendStaleOverpass(res, kind, key, `upstream ${upstream.status}`)) return;
     res.status(upstream.status);
     res.setHeader('Content-Type', upstream.contentType || 'text/xml; charset=utf-8');
     res.setHeader('X-Cache', 'MISS');
@@ -854,6 +885,7 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, asyn
       : err.code === GATE_BUSY ? 503
       : err.name === 'AbortError' ? 504
       : 502;
+    if (status !== 413 && await sendStaleOverpass(res, kind, key, err.code || err.name || err.message)) return;
     if (err.code === GATE_BUSY) console.warn('[POST /api/overpass]', err.message, overpassGate.stats());
     else console.error('[POST /api/overpass] error', err);
     return res.status(status).send('Proxy error');

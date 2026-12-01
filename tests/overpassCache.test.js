@@ -140,6 +140,46 @@ test('the disk cache expires old answers', async () => {
   await cache.close();
 });
 
+test('past its freshness an answer is kept for getStale until staleMs', async () => {
+  let clock = 1000;
+  const cache = new OverpassDiskCache({ path: diskCachePath(), maxBytes: 1024, ttlMs: 100, staleMs: 1000, now: () => clock });
+  await cache.set('k', XML, 'text/xml');
+
+  clock += 50;
+  assert.ok(await cache.get('k'), 'fresh');
+  clock += 100;
+  assert.equal(await cache.get('k'), null, 'no longer served as fresh, so the proxy asks again');
+  const stale = await cache.getStale('k');
+  assert.deepEqual(stale, { body: XML, contentType: 'text/xml', ageMs: 150 });
+  assert.ok(await cache.get('k') === null && await cache.getStale('k'), 'a fresh read did not delete it');
+
+  clock += 1000;
+  assert.equal(await cache.getStale('k'), null, 'gone past staleMs');
+  await cache.close();
+});
+
+test('a new write drops only answers past staleMs, not merely stale ones', async () => {
+  let clock = 0;
+  const cache = new OverpassDiskCache({ path: diskCachePath(), maxBytes: 1024, ttlMs: 100, staleMs: 1000, now: () => clock });
+  await cache.set('old', XML, 'text/xml');
+  clock = 500;
+  await cache.set('new', XML, 'text/xml');
+  assert.ok(await cache.getStale('old'), 'stale but within staleMs survives the purge');
+  clock = 1200;
+  await cache.set('newer', XML, 'text/xml');
+  assert.equal(await cache.getStale('old'), null);
+  await cache.close();
+});
+
+test('without staleMs nothing outlives its freshness, as before', async () => {
+  let clock = 0;
+  const cache = new OverpassDiskCache({ path: diskCachePath(), maxBytes: 1024, ttlMs: 100, now: () => clock });
+  await cache.set('k', XML, 'text/xml');
+  clock = 150;
+  assert.equal(await cache.getStale('k'), null);
+  await cache.close();
+});
+
 test('the disk cache stays under its byte limit, dropping the least recently used', async () => {
   let clock = 1;
   const cache = new OverpassDiskCache({ path: diskCachePath(), maxBytes: 25, ttlMs: 1e9, now: () => clock++ });
