@@ -34,12 +34,15 @@
     "db:reclaim": "node scripts/reclaim-enriched.js"
   },
   "dependencies": {
+    "@tmcw/togeojson": "5.8.1",
     "archiver": "^8.0.0",
     "dotenv": "^16.4.5",
     "express": "^5.2.1",
     "express-rate-limit": "^8.6.1",
     "helmet": "^8.3.0",
+    "leaflet": "1.9.4",
     "sqlite3": "^6.0.1",
+    "togpx": "0.5.4",
     "undici": "^8.12.3"
   },
   "devDependencies": {

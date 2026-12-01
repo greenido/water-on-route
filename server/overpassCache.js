@@ -138,15 +138,22 @@ function isPersistedKind(kind) {
  *
  * Bounded by age and by total bytes, dropping the least recently used first.
  * SQLite reuses freed pages, so the file stops growing at about maxBytes.
+ *
+ * Two ages. Past ttlMs an answer is no longer served as fresh, so the proxy
+ * asks Overpass again. It is kept until staleMs all the same, for getStale: a
+ * fountain does not move in a week, and when every Overpass server is busy a
+ * week-old answer beats telling a rider the route could not be checked.
  */
 class OverpassDiskCache {
   /**
-   * @param {{path: string, maxBytes: number, ttlMs: number, now?: () => number}} options
+   * @param {{path: string, maxBytes: number, ttlMs: number, staleMs?: number, now?: () => number}} options
+   *   staleMs defaults to ttlMs, which keeps nothing past its freshness
    */
-  constructor({ path, maxBytes, ttlMs, now = Date.now }) {
+  constructor({ path, maxBytes, ttlMs, staleMs = ttlMs, now = Date.now }) {
     this.path = path;
     this.maxBytes = maxBytes;
     this.ttlMs = ttlMs;
+    this.staleMs = Math.max(ttlMs, staleMs);
     this.now = now;
     this.ready = null;
   }
@@ -189,20 +196,37 @@ class OverpassDiskCache {
   }
 
   /**
+   * A fresh answer: stored within ttlMs.
    * @param {string} key
    * @returns {Promise<{body: Buffer, contentType: string}|null>}
    */
   async get(key) {
+    const row = await this.#read(key, this.ttlMs);
+    return row && { body: row.body, contentType: row.contentType };
+  }
+
+  /**
+   * Any answer still kept, fresh or not, for when Overpass cannot be reached.
+   * @param {string} key
+   * @returns {Promise<{body: Buffer, contentType: string, ageMs: number}|null>}
+   */
+  async getStale(key) {
+    return this.#read(key, this.staleMs);
+  }
+
+  async #read(key, maxAgeMs) {
     if (!(await this.open())) return null;
     try {
       const [row] = await this.#all(`SELECT body, content_type, stored_at FROM overpass_cache WHERE key = ?`, [key]);
       if (!row) return null;
-      if (this.now() - row.stored_at > this.ttlMs) {
+      const ageMs = this.now() - row.stored_at;
+      if (ageMs > this.staleMs) {
         await this.#run(`DELETE FROM overpass_cache WHERE key = ?`, [key]);
         return null;
       }
+      if (ageMs > maxAgeMs) return null;
       await this.#run(`UPDATE overpass_cache SET used_at = ? WHERE key = ?`, [this.now(), key]);
-      return { body: row.body, contentType: row.content_type };
+      return { body: row.body, contentType: row.content_type, ageMs };
     } catch (err) {
       console.warn('[overpassDiskCache] read failed', err);
       return null;
@@ -223,7 +247,7 @@ class OverpassDiskCache {
         `INSERT OR REPLACE INTO overpass_cache (key, body, content_type, bytes, stored_at, used_at) VALUES (?, ?, ?, ?, ?, ?)`,
         [key, body, contentType, body.length, now, now]
       );
-      await this.#run(`DELETE FROM overpass_cache WHERE stored_at < ?`, [now - this.ttlMs]);
+      await this.#run(`DELETE FROM overpass_cache WHERE stored_at < ?`, [now - this.staleMs]);
       await this.#evict();
     } catch (err) {
       console.warn('[overpassDiskCache] write failed', err);

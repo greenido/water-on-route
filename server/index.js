@@ -9,7 +9,7 @@
  *   GET  /favicon.svg        → favicon (also as .ico)
  *   GET  /health             → health check
  *   POST /api/overpass       → Overpass passthrough (form-urlencoded or JSON { query })
- *   GET  /tiles/:z/:x/:y.png → Tile proxy to configured OSM tile server
+ *   GET  /tiles/:z/:x/:y.png → Tile proxy, only when TILE_URL_TEMPLATE is set
  *
  * Environment variables:
  *   PORT                    → listening port (default 3000)
@@ -18,7 +18,8 @@
  *   OVERPASS_TIMEOUT_MS     → total time budget for one Overpass request, fallbacks included
  *   OVERPASS_ATTEMPT_TIMEOUT_MS → cap per upstream before moving on to the next
  *   OVERPASS_USER_AGENT     → UA string for Overpass requests
- *   TILE_URL_TEMPLATE       → tile URL template, e.g. https://tile.openstreetmap.org/{z}/{x}/{y}.png
+ *   TILE_URL_TEMPLATE       → tile server to proxy, e.g. http://localhost:8080/data/v3/{z}/{x}/{y}.png
+ *                             (unset: browsers load OpenStreetMap tiles directly)
  *   TILE_TIMEOUT_MS         → timeout for tile fetches
  *   TILE_USER_AGENT         → UA string for tile requests
  */
@@ -67,6 +68,7 @@ const {
 const { QUERY_KINDS, buildQueryForKind } = require('./overpassQuery');
 const { OverpassCache, OverpassDiskCache, cacheKey, isPersistedKind } = require('./overpassCache');
 const { DEFAULT_USER_AGENT, RESPONSE_TOO_LARGE, parseFallbackUrls, queryUpstreams } = require('./overpassUpstream');
+const { OverpassGate, GATE_BUSY } = require('./overpassGate');
 const { enrichedGpxForRow } = require('./enrichedGpx');
 const { storeUpload, deleteSharedRoute } = require('./routeStorage');
 
@@ -76,7 +78,11 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
 // Configurable upstreams
 const OVERPASS_URL = process.env.OVERPASS_URL || 'https://overpass-api.de/api/interpreter';
-const TILE_URL_TEMPLATE = process.env.TILE_URL_TEMPLATE || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+// Unset by default: browsers load OpenStreetMap's tiles directly. Proxying them
+// sent every tile for every rider through this one machine and IP, with no
+// cache, which is slower for anyone far from it and what OSM's tile policy asks
+// heavy users not to do. Set it to put a tile server of your own on the map.
+const TILE_URL_TEMPLATE = process.env.TILE_URL_TEMPLATE || null;
 const OVERPASS_TIMEOUT_MS = positiveInteger(process.env.OVERPASS_TIMEOUT_MS, 60000, 1000, 120000);
 // A primary stuck in its queue gives up after this, leaving the rest of
 // OVERPASS_TIMEOUT_MS to a fallback (see server/overpassUpstream.js).
@@ -114,23 +120,24 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
+      // The page's libraries are served from here (/vendor). The admin page's
+      // CDN scripts carry the nonce, which allows them wherever they come from.
       scriptSrc: [
         "'self'",
-        (_req, res) => `'nonce-${res.locals.cspNonce}'`,
-        'https://cdn.jsdelivr.net',
-        'https://unpkg.com'
+        (_req, res) => `'nonce-${res.locals.cspNonce}'`
       ],
-      styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net', 'https://unpkg.com'],
+      // jsdelivr: the admin page's datatables stylesheet.
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
       imgSrc: [
         "'self'",
         'data:',
         'blob:',
-        'https://unpkg.com',
+        'https://tile.openstreetmap.org',
         'https://*.tile.openstreetmap.org',
         'https://*.tile.opentopomap.org',
         'https://server.arcgisonline.com'
       ],
-      connectSrc: ["'self'", 'https://unpkg.com', 'https://cdn.jsdelivr.net'],
+      connectSrc: ["'self'"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
       upgradeInsecureRequests: IS_PRODUCTION ? [] : null
@@ -140,7 +147,12 @@ app.use(helmet({
   strictTransportSecurity: IS_PRODUCTION
 }));
 app.use(express.urlencoded({ extended: false, limit: '128kb' }));
-app.use(express.json({ limit: '24mb' }));
+// Bodies are parsed per route, after the rate limit and origin check, so a
+// request that is going to be refused is never read. Only a route upload needs
+// megabytes; an Overpass request is a bbox and a word.
+const ROUTE_UPLOAD_BODY_LIMIT = '24mb';
+const routeUploadJson = express.json({ limit: ROUTE_UPLOAD_BODY_LIMIT });
+const smallJson = express.json({ limit: '16kb' });
 
 const limiterDefaults = {
   windowMs: 15 * 60 * 1000,
@@ -208,10 +220,10 @@ app.get('/', (req, res) => {
 app.get('/config.js', (_req, res) => {
   res.type('application/javascript');
   res.setHeader('Cache-Control', 'no-store');
-  res.send(`window.WOR_CONFIG = Object.freeze({
-    overpassUrl: '/api/overpass',
-    tileUrl: '/tiles/{z}/{x}/{y}.png'
-  });`);
+  const config = { overpassUrl: '/api/overpass' };
+  // The "Local Tiles" layer exists only when there is a tile server to proxy.
+  if (TILE_URL_TEMPLATE) config.tileUrl = '/tiles/{z}/{x}/{y}.png';
+  res.send(`window.WOR_CONFIG = Object.freeze(${JSON.stringify(config)});`);
 });
 
 // Client assets, served explicitly so nothing outside this list is reachable.
@@ -224,8 +236,23 @@ const STATIC_ASSETS = {
   '/styles.css': { file: '../styles.css', type: 'text/css' },
   // built by `npm run build:css`
   '/tailwind.css': { file: '../tailwind.css', type: 'text/css' },
-  '/test.html': { file: '../tests/test.html', type: 'text/html' }
+  '/test.html': { file: '../tests/test.html', type: 'text/html' },
+  // Third-party libraries, served from node_modules at the versions in
+  // package.json rather than from unpkg and jsdelivr: either CDN being down
+  // used to mean no map at all, and each was a DNS and TLS handshake more on a
+  // phone before anything drew.
+  '/vendor/leaflet/leaflet.js': { file: '../node_modules/leaflet/dist/leaflet.js', type: 'text/javascript' },
+  '/vendor/leaflet/leaflet.css': { file: '../node_modules/leaflet/dist/leaflet.css', type: 'text/css' },
+  '/vendor/togeojson.umd.js': { file: '../node_modules/@tmcw/togeojson/dist/togeojson.umd.js', type: 'text/javascript' },
+  '/vendor/togpx.js': { file: '../node_modules/togpx/togpx.js', type: 'text/javascript' }
 };
+
+// A missing library is a broken page, so refuse to start rather than serve it.
+for (const [route, { file }] of Object.entries(STATIC_ASSETS)) {
+  if (!fs.existsSync(path.join(__dirname, file))) {
+    throw new Error(`Static asset for ${route} is missing: ${file}. Run npm install.`);
+  }
+}
 
 for (const [route, { file, type }] of Object.entries(STATIC_ASSETS)) {
   app.get(route, (_req, res) => {
@@ -237,6 +264,11 @@ for (const [route, { file, type }] of Object.entries(STATIC_ASSETS)) {
     res.sendFile(path.join(__dirname, file));
   });
 }
+// leaflet.css loads its control and marker images relative to itself.
+app.use('/vendor/leaflet/images', express.static(path.join(__dirname, '../node_modules/leaflet/dist/images'), {
+  fallthrough: false,
+  index: false
+}));
 
 // Basic auth middleware for admin endpoints
 function requireBasicAuth(req, res, next) {
@@ -292,7 +324,7 @@ async function purgeExpired() {
 
 // API: Save a route (raw GPX plus summary), or with share: true get a link to it
 // body: { filename, gpxText, bbox, routeKm, waypointsCount, waterPoints, share }
-app.post('/api/routes', uploadLimiter, requireSameOriginStrict, async (req, res) => {
+app.post('/api/routes', uploadLimiter, requireSameOriginStrict, routeUploadJson, async (req, res) => {
   try {
     const validation = validateRoutePayload(req.body);
     if (!validation.ok) {
@@ -774,13 +806,50 @@ const overpassCache = new OverpassCache({
 const overpassDiskCache = new OverpassDiskCache({
   path: process.env.OVERPASS_CACHE_DB_PATH || path.join(path.dirname(DB_PATH), 'overpass-cache.sqlite3'),
   maxBytes: positiveInteger(process.env.OVERPASS_DISK_CACHE_MAX_BYTES, 128 * 1024 * 1024, 0, 16 * 1024 * 1024 * 1024),
-  ttlMs: positiveInteger(process.env.OVERPASS_DISK_CACHE_TTL_MS, 3 * 24 * 60 * 60 * 1000, 0, 30 * 24 * 60 * 60 * 1000)
+  ttlMs: positiveInteger(process.env.OVERPASS_DISK_CACHE_TTL_MS, 3 * 24 * 60 * 60 * 1000, 0, 30 * 24 * 60 * 60 * 1000),
+  // Kept past freshness for when Overpass cannot answer (see sendStaleOverpass).
+  staleMs: positiveInteger(process.env.OVERPASS_DISK_CACHE_STALE_MS, 30 * 24 * 60 * 60 * 1000, 0, 365 * 24 * 60 * 60 * 1000)
 });
 overpassDiskCache.open();
 
+// Overpass gives each IP a couple of slots, and every rider shares this
+// server's IP, so the cap is server-wide (see server/overpassGate.js).
+const overpassGate = new OverpassGate({
+  maxConcurrent: positiveInteger(process.env.OVERPASS_MAX_CONCURRENT, 2, 1, 32),
+  maxQueue: positiveInteger(process.env.OVERPASS_MAX_QUEUE, 100, 0, 10000)
+});
+
+/**
+ * When Overpass cannot answer, an older answer for the same square beats an
+ * error: fountains do not move in a week, and an error leaves a hole in the
+ * route that reads as "no water here". Only for answers a smaller box cannot
+ * fix (busy, down, timed out), and only route kinds, which are the ones kept
+ * on disk.
+ *
+ * @returns {Promise<boolean>} whether a stale answer was sent
+ */
+async function sendStaleOverpass(res, kind, key, reason) {
+  if (!isPersistedKind(kind)) return false;
+  const stale = await overpassDiskCache.getStale(key);
+  if (!stale) return false;
+  console.warn('[POST /api/overpass] upstream failed, serving a stale answer', {
+    key,
+    ageHours: Math.round(stale.ageMs / 3600000),
+    reason
+  });
+  res.setHeader('Content-Type', stale.contentType);
+  res.setHeader('X-Cache', 'STALE');
+  res.setHeader('Age', String(Math.round(stale.ageMs / 1000)));
+  res.send(stale.body);
+  return true;
+}
+
+/** 400 and 413 mean the box is too big, which the client fixes by splitting. */
+const isUpstreamFailure = (status) => status === 429 || status >= 500;
+
 // Overpass proxy. Takes { bbox, kind } and builds the query here; it never
 // forwards client-supplied query text (see server/overpassQuery.js).
-app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, async (req, res) => {
+app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, smallJson, async (req, res) => {
   const kind = String(req.body?.kind || 'water');
   if (!QUERY_KINDS.includes(kind)) {
     return res.status(400).json({ error: `kind must be one of: ${QUERY_KINDS.join(', ')}` });
@@ -808,37 +877,50 @@ app.post('/api/overpass', proxyLimiter, requireSameOriginStrict, async (req, res
   }
 
   try {
-    const upstream = await queryUpstreams({
-      urls: OVERPASS_UPSTREAMS,
-      body: 'data=' + encodeURIComponent(buildQueryForKind(kind, validation.value)),
-      userAgent: OVERPASS_USER_AGENT,
-      attemptTimeoutMs: OVERPASS_ATTEMPT_TIMEOUT_MS,
-      totalTimeoutMs: OVERPASS_TIMEOUT_MS,
-      fetchImpl: fetch,
-      readBody: (response) => readUpstreamBody(response, OVERPASS_MAX_RESPONSE_BYTES),
-      log: (message) => console.warn(message)
+    // Identical requests share one upstream query, and the cache write happens
+    // once, in that query.
+    const upstream = await overpassGate.run(key, OVERPASS_TIMEOUT_MS, async (remainingMs) => {
+      const answer = await queryUpstreams({
+        urls: OVERPASS_UPSTREAMS,
+        body: 'data=' + encodeURIComponent(buildQueryForKind(kind, validation.value)),
+        userAgent: OVERPASS_USER_AGENT,
+        attemptTimeoutMs: OVERPASS_ATTEMPT_TIMEOUT_MS,
+        totalTimeoutMs: remainingMs,
+        fetchImpl: fetch,
+        readBody: (response) => readUpstreamBody(response, OVERPASS_MAX_RESPONSE_BYTES),
+        log: (message) => console.warn(message)
+      });
+      // Only successful bodies are worth keeping; an error page cached for six
+      // hours would be far worse than re-asking.
+      if (answer.ok) {
+        const ct = answer.contentType || 'text/xml; charset=utf-8';
+        overpassCache.set(key, answer.body, ct);
+        if (isPersistedKind(kind)) overpassDiskCache.set(key, answer.body, ct);
+      }
+      return answer;
     });
-    const ct = upstream.contentType || 'text/xml; charset=utf-8';
-    // Only successful bodies are worth keeping; an error page cached for six
-    // hours would be far worse than re-asking.
-    if (upstream.ok) {
-      overpassCache.set(key, upstream.body, ct);
-      if (isPersistedKind(kind)) overpassDiskCache.set(key, upstream.body, ct);
-    }
+    if (isUpstreamFailure(upstream.status) && await sendStaleOverpass(res, kind, key, `upstream ${upstream.status}`)) return;
     res.status(upstream.status);
-    res.setHeader('Content-Type', ct);
+    res.setHeader('Content-Type', upstream.contentType || 'text/xml; charset=utf-8');
     res.setHeader('X-Cache', 'MISS');
     return res.send(upstream.body);
   } catch (err) {
-    // A 413 tells the client to ask for a smaller box; a 502 would not.
-    const status = err.code === RESPONSE_TOO_LARGE ? 413 : err.name === 'AbortError' ? 504 : 502;
-    console.error('[POST /api/overpass] error', err);
+    // A 413 tells the client to ask for a smaller box; a 502 would not. A busy
+    // gate is a 503, which the client waits out and asks again.
+    const status = err.code === RESPONSE_TOO_LARGE ? 413
+      : err.code === GATE_BUSY ? 503
+      : err.name === 'AbortError' ? 504
+      : 502;
+    if (status !== 413 && await sendStaleOverpass(res, kind, key, err.code || err.name || err.message)) return;
+    if (err.code === GATE_BUSY) console.warn('[POST /api/overpass]', err.message, overpassGate.stats());
+    else console.error('[POST /api/overpass] error', err);
     return res.status(status).send('Proxy error');
   }
 });
 
-// Simple tile proxy
+// Tile proxy for a tile server of your own (TILE_URL_TEMPLATE)
 app.get('/tiles/:z/:x/:y.png', tileLimiter, async (req, res) => {
+  if (!TILE_URL_TEMPLATE) return res.status(404).send('No tile server is configured');
   const coordinates = validateTileCoordinates(req.params.z, req.params.x, req.params.y);
   if (!coordinates) return res.status(400).send('Invalid tile coordinates');
   const { z, x, y } = coordinates;
@@ -856,10 +938,13 @@ app.get('/tiles/:z/:x/:y.png', tileLimiter, async (req, res) => {
       });
       res.status(upstreamResp.status);
       res.setHeader('Content-Type', upstreamResp.headers.get('content-type') || 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
       if (!upstreamResp.ok) {
+        // A 429 or 503 cached for an hour left a hole in the map long after
+        // the tile server recovered.
+        res.setHeader('Cache-Control', 'no-store');
         return res.send(await readUpstreamBody(upstreamResp, 64 * 1024));
       }
+      res.setHeader('Cache-Control', 'public, max-age=3600');
       const buf = await readUpstreamBody(
         upstreamResp,
         TILE_MAX_RESPONSE_BYTES
@@ -877,7 +962,7 @@ app.get('/tiles/:z/:x/:y.png', tileLimiter, async (req, res) => {
 
 app.use((err, _req, res, next) => {
   if (err && (err.type === 'entity.too.large' || err.status === 413)) {
-    return res.status(413).json({ error: 'Request body exceeds the 24 MB limit' });
+    return res.status(413).json({ error: 'Request body is too large' });
   }
   if (err) {
     console.error('[express] unhandled request error', err);
@@ -910,7 +995,7 @@ initDatabase()
     app.listen(PORT, () => {
       console.log(`🍎 Local proxy listening on http://localhost:${PORT}`);
       console.log(`🍯 Overpass upstream: ${OVERPASS_UPSTREAMS.join(' → ')}`);
-      console.log(`🍯 Tile upstream: ${TILE_URL_TEMPLATE}`);
+      console.log(`🍯 Tile upstream: ${TILE_URL_TEMPLATE || 'none (browsers load OpenStreetMap tiles directly)'}`);
       console.log(`㏈ - Database initialized at ${DB_PATH}`);
     });
   })

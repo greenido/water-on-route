@@ -3,7 +3,7 @@
  * Purpose: Leaflet-based GPX/FIT viewer that finds near-route water points via Overpass
  *          and exports an enriched GPX with waypoints.
  *
- * Dependencies provided by HTML (globals), each pinned with an SRI hash:
+ * Dependencies provided by HTML (globals), served from /vendor at the versions in package.json:
  *   - Leaflet (L)
  *   - toGeoJSON
  *   - togpx
@@ -152,11 +152,15 @@ const baseTileOptions = {
   // Request tiles when the map is idle to avoid flooding during animation
   updateWhenIdle: true,
   // Ensure CORS works with the proxy and CDN
-  crossOrigin: true
+  crossOrigin: true,
+  // The page sends no Referer at all (helmet's default), and OpenStreetMap's
+  // tile servers turn away requests without one. The origin is enough.
+  referrerPolicy: 'strict-origin-when-cross-origin'
 };
 
 // Define popular base layers
-const osmStandard = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+// The a/b/c subdomains are deprecated: over HTTP/2 one host is faster.
+const osmStandard = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   ...baseTileOptions,
   attribution: '© OpenStreetMap contributors'
 });
@@ -610,7 +614,7 @@ function renderRoute(geojson) {
 }
 
 /**
- * The GPX exporter, loaded by index.html with an SRI hash.
+ * The GPX exporter, loaded by index.html from /vendor.
  *
  * This used to fall back to injecting togpx 0.5.6 from jsdelivr and then to
  * importing it from esm.sh. Neither could ever run: index.html always defines
@@ -1995,33 +1999,36 @@ document.addEventListener('keydown', (e) => {
   // Global shortcuts (only when not typing in input fields)
   const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
   const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
+  // ⌘F, Ctrl+C, ⌘L and the like belong to the browser. Taking them blocked Find
+  // and started a coffee search whenever someone copied text from a popup.
+  const ownsKey = !isTyping && !(e.metaKey || e.ctrlKey || e.altKey);
 
   // '?' opens Help (Shift+/ is '?')
-  if (!isTyping && (e.key === '?' || (e.key === '/' && e.shiftKey))) {
+  if (ownsKey && (e.key === '?' || (e.key === '/' && e.shiftKey))) {
     e.preventDefault();
     showHelpModal(true);
     return;
   }
   // 'N' opens New (reset)
-  if (!isTyping && (e.key === 'N' || e.key === 'n')) {
+  if (ownsKey && (e.key === 'N' || e.key === 'n')) {
     e.preventDefault();
     resetApp();
     return;
   }
   // 'M' finds water near me
-  if (!isTyping && (e.key === 'M' || e.key === 'm')) {
+  if (ownsKey && (e.key === 'M' || e.key === 'm')) {
     e.preventDefault();
     findNearby();
     return;
   }
   // 'L' opens file chooser
-  if (!isTyping && (e.key === 'L' || e.key === 'l')) {
+  if (ownsKey && (e.key === 'L' || e.key === 'l')) {
     e.preventDefault();
     if (fileInput) fileInput.click();
     return;
   }
   // 'D' downloads enriched GPX
-  if (!isTyping && (e.key === 'D' || e.key === 'd')) {
+  if (ownsKey && (e.key === 'D' || e.key === 'd')) {
     if (downloadBtn && !downloadBtn.disabled) {
       e.preventDefault();
       downloadBtn.click();
@@ -2030,7 +2037,7 @@ document.addEventListener('keydown', (e) => {
   }
 
   // 'S' shares route link
-  if (!isTyping && (e.key === 'S' || e.key === 's')) {
+  if (ownsKey && (e.key === 'S' || e.key === 's')) {
     if (shareBtn && !shareBtn.disabled) {
       e.preventDefault();
       shareBtn.click();
@@ -2039,7 +2046,7 @@ document.addEventListener('keydown', (e) => {
   }
 
   // 'F' triggers the refill-stop search
-  if (!isTyping && (e.key === 'F' || e.key === 'f')) {
+  if (ownsKey && (e.key === 'F' || e.key === 'f')) {
     if (navRefillBtn) {
       e.preventDefault();
       navRefillBtn.click();
@@ -2048,7 +2055,7 @@ document.addEventListener('keydown', (e) => {
   }
 
   // 'C' triggers coffee search
-  if (!isTyping && (e.key === 'C' || e.key === 'c')) {
+  if (ownsKey && (e.key === 'C' || e.key === 'c')) {
     if (navCoffeeBtn) {
       e.preventDefault();
       navCoffeeBtn.click();
@@ -2057,7 +2064,7 @@ document.addEventListener('keydown', (e) => {
   }
 
   // 'W' shows / hides the route file's own waypoints
-  if (!isTyping && (e.key === 'W' || e.key === 'w')) {
+  if (ownsKey && (e.key === 'W' || e.key === 'w')) {
     if (routeWaypointLayer) {
       e.preventDefault();
       setRouteWaypointsVisible(!showRouteWaypoints);
