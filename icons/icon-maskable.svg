@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Full-bleed version of favicon.svg for maskable and Apple touch icons: the
+       platform crops or rounds the square itself, so the background fills it and
+       the drop sits inside the central safe zone (a circle of 80% diameter). -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="1" stdDeviation="1" flood-color="#0c4a6e" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect width="64" height="64" fill="#0b1220"/>
+  <g filter="url(#shadow)" transform="translate(32 31.5) scale(0.72) translate(-32 -29.5)">
+    <path fill="url(#g)" d="M32 8c9 12 16 19 16 28 0 8.4-7.2 15-16 15s-16-6.6-16-15c0-9 7-16 16-28z"/>
+    <circle cx="32" cy="40" r="6" fill="#e0f2fe" opacity="0.9"/>
+  </g>
+</svg>
